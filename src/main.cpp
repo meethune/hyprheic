@@ -22,6 +22,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace Hyprheic {
     static PHLMONITOR findOutput(std::string_view output) {
@@ -61,7 +62,7 @@ namespace Hyprheic {
 
         GLint limit = 0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
-        if (limit <= 0 || wallpaper.width > static_cast<unsigned>(limit) || wallpaper.height > static_cast<unsigned>(limit))
+        if (limit <= 0 || std::cmp_greater(wallpaper.width, limit) || std::cmp_greater(wallpaper.height, limit))
             return std::unexpected("HEIC exceeds the GPU texture size limit");
 
         // DRM ABGR8888 is RGBA byte order on the little-endian GL renderer. The worker supplies opaque pixels.
@@ -82,6 +83,10 @@ namespace Hyprheic {
             return std::unexpected("GPU texture storage is unavailable");
         return texture;
     }
+}
+
+namespace {
+    using namespace Hyprheic;
 
     class CWallpaperPlugin {
       public:
@@ -130,7 +135,7 @@ namespace Hyprheic {
       private:
         struct SCachedWallpaper {
             SP<Render::ITexture> texture;
-            EWallpaperScale      scale;
+            eWallpaperScale      scale;
         };
 
         void reconcileOutputs(std::string_view removing = {}) {
@@ -186,7 +191,7 @@ namespace Hyprheic {
                 return;
 
             const CBox viewport{{}, output};
-            if (scale == EWallpaperScale::LETTERBOX) {
+            if (scale == eWallpaperScale::LETTERBOX) {
                 CRectPassElement::SRectData bars;
                 bars.box   = viewport;
                 bars.color = CHyprColor{0.F, 0.F, 0.F, 1.F};
@@ -210,8 +215,10 @@ namespace Hyprheic {
     };
 }
 
-static std::unique_ptr<Hyprheic::CWallpaperPlugin> plugin;
+static std::unique_ptr<CWallpaperPlugin> plugin;
 
+// Hyprland's PPLUGIN_API_VERSION_FUNC requires an owning std::string return value.
+// NOLINTNEXTLINE(modernize-use-string-view)
 APICALL EXPORT std::string PLUGIN_API_VERSION() {
     return HYPRLAND_API_VERSION;
 }
@@ -229,7 +236,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         "hyprheic contributors",
         HYPRHEIC_VERSION,
     };
-    plugin = std::make_unique<Hyprheic::CWallpaperPlugin>(handle);
+    plugin = std::make_unique<CWallpaperPlugin>(handle);
     return description;
 }
 

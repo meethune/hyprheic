@@ -37,11 +37,11 @@ static void                                  testWallpaperAlpha(const std::files
     if (!wallpaper)
         throw std::runtime_error("Expected packed wallpaper pixels, got: " + wallpaper.error());
     require(wallpaper->width == 65 && wallpaper->height == 64 && wallpaper->stride == 65 * 4, "expected packed wallpaper geometry");
-    require(wallpaper->rgba.size() == wallpaper->stride * wallpaper->height, "wallpaper data includes row padding or is incomplete");
+    require(wallpaper->rgba.size() == static_cast<std::size_t>(wallpaper->stride) * wallpaper->height, "wallpaper data includes row padding or is incomplete");
     for (std::size_t y = 0; y < wallpaper->height; ++y) {
         for (std::size_t x = 0; x < wallpaper->width; ++x) {
             const auto& expected = y < 16 ? BLACK : y < 48 ? (x < 32 ? BLENDED_LEFT : BLENDED_RIGHT) : (x < 32 ? OPAQUE_LEFT : OPAQUE_RIGHT);
-            const auto  offset   = y * wallpaper->stride + x * 4;
+            const auto  offset   = (y * wallpaper->stride) + (x * 4);
             require(std::ranges::equal(std::span{wallpaper->rgba}.subspan(offset, 4), expected), "wallpaper must composite alpha over black exactly once");
         }
     }
@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
         require(argc == 3, "expected test mode and path");
         const std::string_view mode = argv[1];
         if (mode == "wallpaper-pixel-budget") {
-            constexpr std::uint64_t GRID_PIXELS = 128 * 64;
+            constexpr std::uint64_t GRID_PIXELS = std::uint64_t{128} * 64;
             const auto              oversized   = Hyprheic::decodeHeicWallpaper(argv[2], 2, GRID_PIXELS - 1);
             require(!oversized, "selected grid exceeding the wallpaper pixel budget must be rejected");
             require(oversized.error().contains("frame 2: selected dimensions exceed wallpaper pixel budget"), "the selected grid must fail the pre-decode check");
@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
         }
         if (mode == "wallpaper-context-pixel-budget") {
             // The cropped 65x64 result fits, but libheif needs a larger coded image to produce it.
-            const auto oversized = Hyprheic::decodeHeicWallpaper(argv[2], 0, 65 * 64);
+            const auto oversized = Hyprheic::decodeHeicWallpaper(argv[2], 0, std::uint64_t{65} * 64);
             require(!oversized, "libheif must reject a coded image exceeding the context budget");
             require(oversized.error().starts_with("Decode primary HEIC image: ") && oversized.error().contains("Security limit exceeded"),
                     "expected libheif, not our selected or decoded dimension checks, to reject the coded image");
@@ -136,7 +136,7 @@ int main(int argc, char** argv) {
         // result after moving it as the caller would when handing it off for use.
         auto        image         = std::move(*decoded);
         const auto& info          = image.info();
-        const auto  expectedWidth = mode == "primary" ? 65U : 64U;
+        const std::size_t expectedWidth = mode == "primary" ? 65U : 64U;
         require(image.width() == expectedWidth && image.height() == 64, "unexpected decoded geometry");
         require(image.stride() >= expectedWidth * 4, "invalid stride");
         require(image.row(image.height()).empty() && decoded->row(0).empty(), "out-of-bounds or moved-from row");
@@ -157,7 +157,8 @@ int main(int argc, char** argv) {
         } else {
             require(info.imageCount == 1 && info.metadata.empty() && info.iccProfile.empty(), "unexpected optional metadata");
             if (mode == "nclx") {
-                require(info.nclxProfile.has_value(), "missing NCLX profile");
+                if (!info.nclxProfile)
+                    throw std::runtime_error("missing NCLX profile");
                 const auto& profile = *info.nclxProfile;
                 require(profile.primaries == 1 && profile.transfer == 13 && profile.matrix == 6 && profile.fullRange, "unexpected NCLX values");
             } else {

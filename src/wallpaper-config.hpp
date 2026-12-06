@@ -1,18 +1,19 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <string>
 #include <string_view>
 
 namespace Hyprheic {
-    enum class EWallpaperScale {
+    enum class eWallpaperScale : std::uint8_t {
         ZOOM,
-        LETTERBOX
+        LETTERBOX,
     };
 
-    enum class EWallpaperProgress {
+    enum class eWallpaperProgress : std::uint8_t {
         STATIC,
         RANDOM,
         SEQUENTIAL,
@@ -20,9 +21,9 @@ namespace Hyprheic {
 
     struct SWallpaperSelection {
         std::string        path;
-        EWallpaperScale    scale    = EWallpaperScale::ZOOM;
+        eWallpaperScale    scale    = eWallpaperScale::ZOOM;
         std::size_t        frame    = 0;
-        EWallpaperProgress progress = EWallpaperProgress::STATIC;
+        eWallpaperProgress progress = eWallpaperProgress::STATIC;
 
         bool operator==(const SWallpaperSelection&) const = default;
     };

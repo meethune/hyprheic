@@ -9,7 +9,7 @@ namespace Hyprheic {
     using TWallpaperOutputs = std::set<std::string>;
 
     template <typename TDrop>
-    std::vector<std::string> reconcileWallpaperOutputs(TWallpaperOutputs& current, TWallpaperOutputs next, TDrop&& drop) {
+    std::vector<std::string> reconcileWallpaperOutputs(TWallpaperOutputs& current, TWallpaperOutputs next, const TDrop& drop) {
         std::vector<std::string> added;
         for (const auto& name : current) {
             if (!next.contains(name))

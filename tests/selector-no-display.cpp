@@ -6,7 +6,7 @@
 #include <string>
 #include <string_view>
 
-namespace fs = std::filesystem;
+namespace Fs = std::filesystem;
 
 static void require(bool condition, const char* diagnostic) {
     if (!condition)
@@ -24,7 +24,7 @@ static void openFile(GDBusConnection* connection, const char* sender, const char
 }
 
 int main(int argc, char** argv) {
-    if (fs::path(argv[0]).filename() == "hyprctl") {
+    if (Fs::path(argv[0]).filename() == "hyprctl") {
         if (argc != 5 || std::string_view(argv[1]) != "-i" || std::string_view(argv[2]) != "test_1_1" || std::string_view(argv[3]) != "-j" ||
             std::string_view(argv[4]) != "monitors") {
             if (const auto* unexpected = g_getenv("HYPRHEIC_TEST_UNEXPECTED_COMMAND"))
@@ -39,14 +39,14 @@ int main(int argc, char** argv) {
         g_autofree char* directory = g_dir_make_tmp("hyprheic-no-display-XXXXXX", nullptr);
         require(directory, "Could not create temporary config directory");
         struct SCleanup {
-            fs::path path;
+            Fs::path path;
             ~SCleanup() {
                 std::error_code ignored;
-                fs::remove_all(path, ignored);
+                Fs::remove_all(path, ignored);
             }
         } cleanup{directory};
-        fs::create_symlink(fs::absolute(argv[0]), cleanup.path / "hyprctl");
-        g_autofree char* uri = g_filename_to_uri(fs::absolute(argv[2]).c_str(), nullptr, nullptr);
+        Fs::create_symlink(Fs::absolute(argv[0]), cleanup.path / "hyprctl");
+        g_autofree char* uri = g_filename_to_uri(Fs::absolute(argv[2]).c_str(), nullptr, nullptr);
         require(uri, "Could not form fixture URI");
 
         g_autoptr(GTestDBus) bus = g_test_dbus_new(G_TEST_DBUS_NONE);
@@ -102,8 +102,8 @@ int main(int argc, char** argv) {
         require(diagnostic.contains("Could not open a display"), "Selector did not report failure to open the display");
         require(diagnostic.contains("Could not save the selection for Virtual-1: The result window cannot be displayed."), "Selector did not reach the save guard");
         require(g_subprocess_get_if_exited(child) && g_subprocess_get_exit_status(child) == 1, "Expected the selector to report failure");
-        require(!fs::exists(cleanup.path / "hypr/hyprheic/selection.json"), "Selector saved a selection before discovering that the display was unavailable");
-        require(!fs::exists(unexpectedCommand), "Selector requested application even though the display guard prevented the save");
+        require(!Fs::exists(cleanup.path / "hypr/hyprheic/selection.json"), "Selector saved a selection before discovering that the display was unavailable");
+        require(!Fs::exists(unexpectedCommand), "Selector requested application even though the display guard prevented the save");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

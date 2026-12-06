@@ -86,7 +86,7 @@ namespace Hyprheic {
     [[nodiscard]] std::expected<CDecodedImage, std::string> decodeHeicFrame(const std::filesystem::path& path, std::size_t frame);
 
     // Supports 8K UHD (7680 x 4320); limits the packed result to 128 MiB.
-    inline constexpr std::uint64_t WALLPAPER_MAX_PIXELS = 1ULL << 25;
+    inline constexpr std::uint64_t WALLPAPER_MAX_PIXELS = std::uint64_t{1} << 25U;
     // Decodes and composites over black into opaque, tightly packed RGBA8. maxPixels may only tighten the default cap.
     [[nodiscard]] std::expected<SPackedRgba, std::string> decodeHeicWallpaper(const std::filesystem::path& path, std::size_t frame, std::uint64_t maxPixels = WALLPAPER_MAX_PIXELS);
     [[nodiscard]] std::expected<SPackedRgba, std::string> decodeHeicWallpaper(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame,

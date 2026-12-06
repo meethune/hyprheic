@@ -8,11 +8,11 @@ namespace {
     void printEscaped(std::ostream& stream, std::string_view text) {
         constexpr std::string_view HEX = "0123456789abcdef";
         for (auto character : text) {
-            const auto byte = static_cast<unsigned char>(character);
+            const auto byte = static_cast<unsigned int>(static_cast<unsigned char>(character));
             if (byte == '\\')
                 stream << "\\\\";
-            else if (byte < 0x20 || byte >= 0x7f)
-                stream << "\\x" << HEX[byte >> 4] << HEX[byte & 0xf];
+            else if (byte < 0x20U || byte >= 0x7fU)
+                stream << "\\x" << HEX[byte >> 4U] << HEX[byte & 0xfU];
             else
                 stream << character;
         }

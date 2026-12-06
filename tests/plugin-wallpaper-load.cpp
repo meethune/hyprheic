@@ -1,7 +1,6 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
-#include <print>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -20,40 +19,42 @@ static void require(bool condition, std::string_view message) {
         throw std::runtime_error(std::string{message});
 }
 
-struct SFiles {
-    std::filesystem::path directory;
+namespace {
+    struct SFiles {
+        std::filesystem::path directory;
 
-    explicit SFiles(const char* fixture) {
-        auto pattern = (std::filesystem::temp_directory_path() / "hyprheic-load-test-XXXXXX").string();
-        if (!mkdtemp(pattern.data()))
-            throw std::runtime_error("mkdtemp failed");
-        directory = pattern;
-        std::filesystem::copy_file(fixture, wallpaper());
-    }
+        explicit SFiles(const char* fixture) {
+            auto pattern = (std::filesystem::temp_directory_path() / "hyprheic-load-test-XXXXXX").string();
+            if (!mkdtemp(pattern.data()))
+                throw std::runtime_error("mkdtemp failed");
+            directory = pattern;
+            std::filesystem::copy_file(fixture, wallpaper());
+        }
 
-    ~SFiles() {
-        std::error_code error;
-        std::filesystem::remove_all(directory, error);
-    }
+        ~SFiles() {
+            std::error_code error;
+            std::filesystem::remove_all(directory, error);
+        }
 
-    std::filesystem::path settings() const {
-        return directory / "selection.json";
-    }
+        std::filesystem::path settings() const {
+            return directory / "selection.json";
+        }
 
-    std::filesystem::path wallpaper() const {
-        return directory / " wallpaper.heic \n";
-    }
+        std::filesystem::path wallpaper() const {
+            return directory / " wallpaper.heic \n";
+        }
 
-    void write(std::string_view json) const {
-        std::ofstream file{settings()};
-        file.exceptions(std::ios::badbit | std::ios::failbit);
-        file << json;
-    }
+        void write(std::string_view json) const {
+            std::ofstream file{settings()};
+            file.exceptions(std::ios::badbit | std::ios::failbit);
+            file << json;
+        }
 
-    std::string entry(std::string_view fields = R"(,"frame":1)") const {
-        return "{\"path\":\"" + (directory / " wallpaper.heic ").string() + "\\n\",\"scale\":\"letterbox\"" + std::string{fields} + '}';
-    }
-};
+        std::string entry(std::string_view fields = R"(,"frame":1)") const {
+            return R"({"path":")" + (directory / " wallpaper.heic ").string() + R"(\n","scale":"letterbox")" + std::string{fields} + '}';
+        }
+    };
+}
 
 static std::string queue(Hyprheic::CWallpaperLoader& loader, std::string_view command, const std::vector<std::string>& outputs = {"DP-1", "DP-2"}) {
     constexpr auto DELIMITER = 7 + 32;
@@ -66,7 +67,7 @@ static std::string queue(Hyprheic::CWallpaperLoader& loader, std::string_view co
 
 static void waitReady(Hyprheic::CWallpaperLoader& loader) {
     pollfd fd{loader.fd(), POLLIN, 0};
-    require(poll(&fd, 1, 3000) == 1 && (fd.revents & POLLIN), "worker did not signal readiness");
+    require(poll(&fd, 1, 3000) == 1 && (static_cast<unsigned int>(fd.revents) & static_cast<unsigned int>(POLLIN)) != 0U, "worker did not signal readiness");
 }
 
 static void expectFrame(const std::optional<Hyprheic::SDecodedWallpaper>& image, std::size_t frame) {
@@ -75,8 +76,12 @@ static void expectFrame(const std::optional<Hyprheic::SDecodedWallpaper>& image,
 
 static void staticFrames(const SFiles& files) {
     Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
-    for (const auto& [fields, frame] : {std::pair{R"(,"frame":1)", 1U}, std::pair{R"(,"progress":"static","frame":2)", 0U},
-                                      std::pair{R"(,"frame":"1")", 0U}, std::pair{"", 0U}}) {
+    for (const auto& [fields, frame] : {
+             std::pair{R"(,"frame":1)", 1U},
+             std::pair{R"(,"progress":"static","frame":2)", 0U},
+             std::pair{R"(,"frame":"1")", 0U},
+             std::pair{"", 0U},
+         }) {
         files.write("{\"DP-1\":" + files.entry(fields) + '}');
         const auto status = queue(loader, "hyprheic reload DP-1");
         waitReady(loader);
@@ -167,7 +172,7 @@ static void sequentialRetention(const SFiles& files) {
         loader.dispatchReady([](const auto&, const auto&) -> std::string { throw std::runtime_error("Frame applied twice"); });
     }
     const auto setting = Hyprheic::readSelections(files.settings()).at("DP-1");
-    require(setting.frame == 0 && setting.progress == Hyprheic::EWallpaperProgress::STATIC, "A sequential load overwrote an edited selection");
+    require(setting.frame == 0 && setting.progress == Hyprheic::eWallpaperProgress::STATIC, "A sequential load overwrote an edited selection");
 }
 
 static void exactPathAfterPublication(const SFiles& files) {
@@ -180,7 +185,7 @@ static void exactPathAfterPublication(const SFiles& files) {
         bool applied = false;
         loader.dispatchReady([&](const auto& output, const auto& image) -> std::string {
             require(loader.command(status, {}) == "pending", "status settled before the compositor callback finished");
-            require(output == target && image && image->setting.scale == Hyprheic::EWallpaperScale::LETTERBOX, "wrong output or scale");
+            require(output == target && image && image->setting.scale == Hyprheic::eWallpaperScale::LETTERBOX, "wrong output or scale");
             require(image->setting.frame == 1 && image->width == 64 && image->height == 64 && image->rgba.size() == 64 * image->stride, "worker did not decode the secondary item");
             applied = true;
             return {};
@@ -249,14 +254,14 @@ static void reloadFailuresRetain(const SFiles& files) {
     loader.dispatchReady(apply);
     require(loader.command(failedUpload, {}) == "failed simulated GPU upload failure", "upload diagnostic was lost");
 
-    files.write("{\"DP-1\":{\"path\":\"/missing-hyprheic.heic\",\"scale\":\"zoom\"}}");
+    files.write(R"({"DP-1":{"path":"/missing-hyprheic.heic","scale":"zoom"}})");
     const auto failOnPublish = [](const auto&, const auto&) -> std::string { throw std::runtime_error("invalid selection was published"); };
     const auto failedDecode  = queue(loader, "hyprheic reload DP-1");
     waitReady(loader);
     loader.dispatchReady(failOnPublish);
     require(loader.command(failedDecode, {}).starts_with("failed DP-1: Open HEIC:"), "read failure diagnostic was lost");
 
-    files.write("{\"DP-1\":{\"path\":\"/missing-hyprheic.heic\",\"scale\":\"invalid\"}}");
+    files.write(R"({"DP-1":{"path":"/missing-hyprheic.heic","scale":"invalid"}})");
     const auto failedConfig = queue(loader, "hyprheic reload");
     for (int i = 0; i < 2; ++i) {
         waitReady(loader);
@@ -360,6 +365,7 @@ int main(int argc, char** argv) try {
     return 0;
 
 } catch (const std::exception& error) {
-    std::println(stderr, "{}", error.what());
+    std::fputs(error.what(), stderr);
+    std::fputc('\n', stderr);
     return 1;
 }

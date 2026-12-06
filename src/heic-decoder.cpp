@@ -11,10 +11,14 @@
 #include <string_view>
 #include <utility>
 
+static constexpr std::uint32_t heifFourcc(std::uint32_t a, std::uint32_t b, std::uint32_t c, std::uint32_t d) {
+    return heif_fourcc(a, b, c, d);
+}
+
 static std::expected<void, std::string> checkHevcImage(const heif_context* context, heif_item_id itemId, bool primary) {
     // Bound the number of reference groups and targets examined, including repeated targets.
-    constexpr std::size_t     MAX_REFERENCES = 128 * 1024;
-    constexpr auto            DIMG           = heif_fourcc('d', 'i', 'm', 'g');
+    constexpr std::size_t     MAX_REFERENCES = std::size_t{128} * 1024;
+    constexpr auto            DIMG           = heifFourcc('d', 'i', 'm', 'g');
 
     std::size_t               remaining = MAX_REFERENCES;
     const auto                notHevc   = primary ? "primary image is not HEVC-coded" : "selected image is not HEVC-coded";
@@ -30,7 +34,7 @@ static std::expected<void, std::string> checkHevcImage(const heif_context* conte
             hasHevc = true;
             continue;
         }
-        if (type != heif_item_type_grid && type != heif_fourcc('i', 'd', 'e', 'n') && type != heif_fourcc('i', 'o', 'v', 'l'))
+        if (type != heif_item_type_grid && type != heifFourcc('i', 'd', 'e', 'n') && type != heifFourcc('i', 'o', 'v', 'l'))
             return std::unexpected(notHevc);
 
         // Like libheif's decoder, use the first dimg group and check all its inputs.
@@ -77,7 +81,7 @@ namespace {
     }
 
     // Cap application-owned payloads in addition to libheif's default limits.
-    constexpr std::size_t MAX_METADATA_BYTES  = 16 * 1024 * 1024;
+    constexpr std::size_t MAX_METADATA_BYTES  = std::size_t{16} * 1024 * 1024;
     constexpr int         MAX_METADATA_BLOCKS = 4096;
 }
 
@@ -111,7 +115,7 @@ namespace Hyprheic {
     std::span<const std::uint8_t> CDecodedImage::row(std::size_t y) const {
         if (!m_image || y >= m_height)
             return {};
-        return {m_pixels + y * m_stride, m_width * 4};
+        return {m_pixels + (y * m_stride), m_width * 4};
     }
 
     std::expected<CDecodedImage, std::string> decodeHeic(const std::filesystem::path& path) {
@@ -123,7 +127,7 @@ namespace Hyprheic {
     }
 
     std::expected<CDecodedImage, std::string> CDecodedImage::decodeFrame(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels) try {
-        if (path.empty() || path.native().find('\0') != std::string::npos)
+        if (path.empty() || path.native().contains('\0'))
             return std::unexpected("Read HEIC: invalid path");
         if (const auto error = heif_init(nullptr); error.code != heif_error_Ok)
             return failure("Initialize libheif", error);
@@ -148,7 +152,7 @@ namespace Hyprheic {
         heif_item_id selectedId = 0;
         heif_item_id primaryId  = 0;
         if (frame != 0) {
-            if (frame >= static_cast<std::size_t>(imageCount))
+            if (std::cmp_greater_equal(frame, imageCount))
                 return std::unexpected("Find " + imageName + ": out of range (" + std::to_string(imageCount) + " top-level images)");
             if (const auto error = heif_context_get_primary_image_ID(context.get(), &primaryId); error.code != heif_error_Ok)
                 return failure("Find " + imageName + " (could not identify the primary item)", error);
@@ -296,7 +300,7 @@ namespace Hyprheic {
                 continue;
             if (!premultiplied) {
                 for (std::size_t channel = 0; channel < 3; ++channel)
-                    result.rgba[offset + channel] = (result.rgba[offset + channel] * alpha + 127) / 255;
+                    result.rgba[offset + channel] = ((result.rgba[offset + channel] * alpha) + 127) / 255;
             }
             result.rgba[offset + 3] = 255;
         }

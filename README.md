@@ -51,7 +51,7 @@ run-clang-tidy-23 -p build-clang -clang-tidy-binary clang-tidy-23
 
 This covers the plugin, both companion tools, and the C++ tests. Set `HYPRHEIC_BUILD_SELECTOR=OFF` if you don't have the GTK 4 and GIO development files; that omits the selector and its tests. To check a single file, run `clang-tidy-23 -p build-clang src/main.cpp`.
 
-The strict run reports existing findings and exits nonzero. To see the same checks while making only Static Analyzer warnings fatal, add `-warnings-as-errors='-*,clang-analyzer-*'` to `run-clang-tidy-23`. Compiler errors are still fatal.
+For C++ changes, run the full check without overrides and address every diagnostic. An exit code of zero is not enough if clang-tidy still reports warnings.
 
 Use the Clang database only for analysis: the GCC build includes `-fno-gnu-unique`, which clang-tidy does not accept. Build the plugin you actually load with the toolchain used for your compositor.
 

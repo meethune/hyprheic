@@ -11,6 +11,7 @@
 #include <random>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 #include <fcntl.h>
 #include <sys/eventfd.h>
 #include <sys/random.h>
@@ -36,10 +37,10 @@ static std::expected<SDecodedWallpaper, std::string> decodeWallpaper(const SWall
 
     std::optional<std::size_t> followingFrame;
     auto                       image = decodeHeicWallpaper(std::filesystem::path{"/proc/self/fd"} / std::to_string(file.get()), [&](std::size_t count) {
-        if (setting.progress == EWallpaperProgress::RANDOM)
+        if (setting.progress == eWallpaperProgress::RANDOM)
             return randomFrame ? randomFrame(count) : randomIndex(count);
         const auto frame = setting.frame < count ? setting.frame : 0;
-        if (setting.progress == EWallpaperProgress::SEQUENTIAL)
+        if (setting.progress == eWallpaperProgress::SEQUENTIAL)
             followingFrame = (frame + 1) % count;
         return frame;
     });
@@ -73,7 +74,7 @@ std::string CWallpaperLoader::newGeneration() {
     } while (count < 0 && errno == EINTR);
     if (count < 0)
         throw std::system_error(errno, std::generic_category(), "hyprheic: request generation");
-    if (count != static_cast<ssize_t>(sizeof(generation)))
+    if (std::cmp_not_equal(count, sizeof(generation)))
         throw std::runtime_error("hyprheic: incomplete request generation");
     return std::format("{:016x}{:016x}", generation[0], generation[1]);
 }
@@ -124,7 +125,7 @@ CWallpaperLoader::TId CWallpaperLoader::enqueue(const std::vector<std::string>& 
     }
 
     {
-        const std::lock_guard lock{m_mutex};
+        const std::scoped_lock lock{m_mutex};
         for (const auto& output : outputs) {
             if (const auto old = m_latest.find(output); old != m_latest.end())
                 complete(old->second, output, {}, {}, true);
@@ -139,7 +140,7 @@ CWallpaperLoader::TId CWallpaperLoader::enqueue(const std::vector<std::string>& 
 void CWallpaperLoader::removeOutput(const std::string& output) {
     if (const auto current = m_latest.find(output); current != m_latest.end())
         complete(current->second, output, "output disconnected before application");
-    const std::lock_guard lock{m_mutex};
+    const std::scoped_lock lock{m_mutex};
     m_jobs.erase(output);
 }
 
@@ -191,7 +192,7 @@ std::string CWallpaperLoader::dispatchReady(const TApply& apply) {
     std::optional<SResult> result;
     std::optional<SSaved>  saved;
     {
-        const std::lock_guard lock{m_mutex};
+        const std::scoped_lock lock{m_mutex};
         result.swap(m_result);
         saved.swap(m_saved);
         m_dispatching = result.has_value();
@@ -206,7 +207,7 @@ std::string CWallpaperLoader::dispatchReady(const TApply& apply) {
 
     // Don't let the worker read another job until this callback returns the cursor, if any.
     const auto finishDispatch = [this](CWallpaperLoader*) {
-        const std::lock_guard lock{m_mutex};
+        const std::scoped_lock lock{m_mutex};
         m_dispatching = false;
         m_ready.notify_one();
     };
@@ -225,7 +226,7 @@ std::string CWallpaperLoader::dispatchReady(const TApply& apply) {
     auto  error = apply(output, image);
     if (image && error.empty() && image->followingFrame) {
         m_latest.erase(latest); // A new request cannot supersede a frame already applied.
-        const std::lock_guard lock{m_mutex};
+        const std::scoped_lock lock{m_mutex};
         m_advance.emplace(std::move(result->job), std::move(image->setting), *image->followingFrame);
         return {};
     }
@@ -260,7 +261,7 @@ void CWallpaperLoader::run(std::stop_token stop) {
             if (stop.stop_requested())
                 return;
             {
-                const std::lock_guard lock{m_mutex};
+                const std::scoped_lock lock{m_mutex};
                 m_saved.emplace(std::move(advance->job), std::move(advance->setting.path), std::move(diagnostic));
             }
             signalReady();
@@ -290,7 +291,7 @@ void CWallpaperLoader::run(std::stop_token stop) {
         if (stop.stop_requested())
             return;
         {
-            const std::lock_guard lock{m_mutex};
+            const std::scoped_lock lock{m_mutex};
             m_result.emplace(std::move(job), std::move(loaded));
         }
         signalReady();

@@ -31,9 +31,11 @@ std::optional<std::string> Hyprheic::chooseHeic() {
         ~SNameWatch() {
             g_bus_unwatch_name(id);
         }
-    } watch{g_bus_watch_name_on_connection(
-        bus, PORTAL, G_BUS_NAME_WATCHER_FLAGS_AUTO_START, [](GDBusConnection*, const char*, const char* name, gpointer data) { static_cast<SPortalOwner*>(data)->name = name; },
-        [](GDBusConnection*, const char*, gpointer data) { static_cast<SPortalOwner*>(data)->vanished = true; }, &owner, nullptr)};
+    } watch{
+        g_bus_watch_name_on_connection(
+            bus, PORTAL, G_BUS_NAME_WATCHER_FLAGS_AUTO_START, [](GDBusConnection*, const char*, const char* name, gpointer data) { static_cast<SPortalOwner*>(data)->name = name; },
+            [](GDBusConnection*, const char*, gpointer data) { static_cast<SPortalOwner*>(data)->vanished = true; }, &owner, nullptr),
+    };
 
     auto* context = g_main_context_get_thread_default();
     while (owner.name.empty() && !owner.vanished && !g_dbus_connection_is_closed(bus))
@@ -59,15 +61,17 @@ std::optional<std::string> Hyprheic::chooseHeic() {
         ~SSubscription() {
             g_dbus_connection_signal_unsubscribe(connection, id);
         }
-    } subscription{bus,
-                   g_dbus_connection_signal_subscribe(
-                       bus, owner.name.c_str(), REQUEST, "Response", nullptr, nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
-                       [](GDBusConnection*, const char*, const char* path, const char*, const char*, GVariant* parameters, gpointer data) {
-                           auto& state = *static_cast<SResponse*>(data);
-                           if (!state.value && state.path == path)
-                               state.value = g_variant_ref(parameters);
-                       },
-                       &request, nullptr)};
+    } subscription{
+        bus,
+        g_dbus_connection_signal_subscribe(
+            bus, owner.name.c_str(), REQUEST, "Response", nullptr, nullptr, G_DBUS_SIGNAL_FLAGS_NONE,
+            [](GDBusConnection*, const char*, const char* path, const char*, const char*, GVariant* parameters, gpointer data) {
+                auto& state = *static_cast<SResponse*>(data);
+                if (!state.value && state.path == path)
+                    state.value = g_variant_ref(parameters);
+            },
+            &request, nullptr),
+    };
 
     GVariantBuilder patterns;
     g_variant_builder_init(&patterns, G_VARIANT_TYPE("a(us)"));
@@ -186,7 +190,8 @@ static bool communicateUntil(GSubprocess* child, Hyprheic::TCommandDeadline dead
 
     g_autoptr(GAsyncResult) result = nullptr;
     g_subprocess_communicate_async(
-        child, nullptr, cancellation, [](GObject*, GAsyncResult* reply, gpointer data) { *static_cast<GAsyncResult**>(data) = G_ASYNC_RESULT(g_object_ref(reply)); }, &result);
+        child, nullptr, cancellation, [](GObject*, GAsyncResult* reply, gpointer data) { *static_cast<GAsyncResult**>(data) = G_ASYNC_RESULT(g_object_ref(reply)); },
+        static_cast<gpointer>(&result));
     while (!result)
         g_main_context_iteration(context, TRUE);
     g_source_destroy(timer);

@@ -13,6 +13,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 
 #include <fcntl.h>
@@ -20,44 +21,46 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-namespace fs = std::filesystem;
+namespace Fs = std::filesystem;
 
-[[noreturn]] static void fileError(const char* action, const fs::path& path, int error) {
+[[noreturn]] static void fileError(const char* action, const Fs::path& path, int error) {
     throw std::runtime_error(std::string{action} + " " + path.string() + ": " + g_strerror(error));
 }
 
-class CSelectionFd {
-  public:
-    explicit CSelectionFd(int fd) : m_fd(fd) {
-        ;
-    }
+namespace {
+    class CSelectionFd {
+      public:
+        explicit CSelectionFd(int fd) : m_fd(fd) {
+            ;
+        }
 
-    ~CSelectionFd() {
-        if (m_fd >= 0)
-            close(m_fd);
-    }
+        ~CSelectionFd() {
+            if (m_fd >= 0)
+                close(m_fd);
+        }
 
-    CSelectionFd(const CSelectionFd&)            = delete;
-    CSelectionFd& operator=(const CSelectionFd&) = delete;
-    CSelectionFd(CSelectionFd&& other) noexcept : m_fd(std::exchange(other.m_fd, -1)) {
-        ;
-    }
+        CSelectionFd(const CSelectionFd&)            = delete;
+        CSelectionFd& operator=(const CSelectionFd&) = delete;
+        CSelectionFd(CSelectionFd&& other) noexcept : m_fd(std::exchange(other.m_fd, -1)) {
+            ;
+        }
 
-    int           get() const {
-        return m_fd;
-    }
+        int get() const {
+            return m_fd;
+        }
 
-    void closeChecked(const fs::path& path) {
-        // On Linux close releases the descriptor even if it reports an I/O error.
-        if (close(std::exchange(m_fd, -1)) < 0)
-            fileError("Close", path, errno);
-    }
+        void closeChecked(const Fs::path& path) {
+            // On Linux close releases the descriptor even if it reports an I/O error.
+            if (close(std::exchange(m_fd, -1)) < 0)
+                fileError("Close", path, errno);
+        }
 
-  private:
-    int m_fd;
-};
+      private:
+        int m_fd;
+    };
+}
 
-static void requireRegularFile(int fd, const fs::path& path) {
+static void requireRegularFile(int fd, const Fs::path& path) {
     struct stat info{};
     if (fstat(fd, &info) < 0)
         fileError("Stat", path, errno);
@@ -70,7 +73,7 @@ static bool isUtf8(std::string_view text) {
     return text.empty() || g_utf8_validate_len(text.data(), text.size(), nullptr);
 }
 
-static std::size_t checkLiterals(std::string& text, const fs::path& path) {
+static std::size_t checkLiterals(std::string& text, const Fs::path& path) {
     // JSON-GLib exposes C strings, accepts raw control bytes, and collapses duplicate
     // members. Check literals and count separators before the parser can lose information.
     bool        quoted  = false;
@@ -137,7 +140,7 @@ static std::size_t checkParsedLiterals(JsonNode* node) {
     return count;
 }
 
-static Hyprheic::TWallpaperSelections parseSelections(JsonObject* object, const fs::path& path) {
+static Hyprheic::TWallpaperSelections parseSelections(JsonObject* object, const Fs::path& path) {
     using namespace Hyprheic;
     TWallpaperSelections selections;
 
@@ -166,15 +169,15 @@ static Hyprheic::TWallpaperSelections parseSelections(JsonObject* object, const 
                 if (!name || (std::string_view{name} != "zoom" && std::string_view{name} != "letterbox"))
                     throw invalid("scale must be zoom or letterbox");
                 if (std::string_view{name} == "letterbox")
-                    setting.scale = EWallpaperScale::LETTERBOX;
+                    setting.scale = eWallpaperScale::LETTERBOX;
             }
             if (progress) {
                 const char* name = asString(progress);
                 const std::string_view mode = name ? name : "";
                 if (mode == "random")
-                    setting.progress = EWallpaperProgress::RANDOM;
+                    setting.progress = eWallpaperProgress::RANDOM;
                 else if (mode == "sequential")
-                    setting.progress = EWallpaperProgress::SEQUENTIAL;
+                    setting.progress = eWallpaperProgress::SEQUENTIAL;
                 else if (mode != "static")
                     throw invalid("progress must be static, random or sequential");
             }
@@ -191,7 +194,7 @@ static Hyprheic::TWallpaperSelections parseSelections(JsonObject* object, const 
 
 using CJsonNode = std::unique_ptr<JsonNode, decltype(&json_node_unref)>;
 
-static std::pair<CJsonNode, Hyprheic::TWallpaperSelections> readSelection(const fs::path& path) {
+static std::pair<CJsonNode, Hyprheic::TWallpaperSelections> readSelection(const Fs::path& path) {
     const CSelectionFd file{g_open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0)};
     if (file.get() < 0) {
         if (errno == ENOENT) {
@@ -238,7 +241,7 @@ static std::pair<CJsonNode, Hyprheic::TWallpaperSelections> readSelection(const 
     return {std::move(root), std::move(selections)};
 }
 
-static void replaceSelection(const fs::path& path, std::string_view contents) {
+static void replaceSelection(const Fs::path& path, std::string_view contents) {
     const auto stage = path.string() + ".tmp";
     // Only the lock holder uses this reserved name. Discard any interrupted write;
     // never follow or truncate an existing entry at the staging path.
@@ -266,30 +269,30 @@ static void replaceSelection(const fs::path& path, std::string_view contents) {
     file.closeChecked(stage);
     if (g_rename(stage.c_str(), path.c_str()) < 0)
         fileError("Replace", path, errno);
-    cleanup.release();
+    std::ignore = cleanup.release(); // The successful rename removed the staging path.
 }
 
-static fs::path configBase() {
+static Fs::path configBase() {
     const auto* xdg = std::getenv("XDG_CONFIG_HOME");
-    if (xdg && fs::path{xdg}.is_absolute())
+    if (xdg && Fs::path{xdg}.is_absolute())
         return xdg;
     const auto* home = std::getenv("HOME");
     if (!home || !*home)
         home = g_get_home_dir();
-    if (!home || !fs::path{home}.is_absolute())
+    if (!home || !Fs::path{home}.is_absolute())
         throw std::runtime_error("Cannot determine an absolute home directory");
-    return fs::path{home} / ".config";
+    return Fs::path{home} / ".config";
 }
 
-fs::path Hyprheic::selectionConfigPath() {
+Fs::path Hyprheic::selectionConfigPath() {
     return configBase() / "hypr/hyprheic/selection.json";
 }
 
-Hyprheic::TWallpaperSelections Hyprheic::readSelections(const fs::path& file) {
+Hyprheic::TWallpaperSelections Hyprheic::readSelections(const Fs::path& file) {
     return readSelection(file).second;
 }
 
-static CSelectionFd lockSelection(const fs::path& selectionPath) {
+static CSelectionFd lockSelection(const Fs::path& selectionPath) {
     const auto directory     = selectionPath.parent_path();
     const auto lockPath      = selectionPath.string() + ".lock";
     if (g_mkdir_with_parents(directory.c_str(), 0700) < 0)
@@ -306,7 +309,7 @@ static CSelectionFd lockSelection(const fs::path& selectionPath) {
     return lock;
 }
 
-static void writeSelection(const fs::path& selectionPath, JsonNode* root) {
+static void writeSelection(const Fs::path& selectionPath, JsonNode* root) {
     const std::unique_ptr<char, decltype(&g_free)> json{json_to_string(root, false), g_free};
     if (!json)
         throw std::runtime_error("Serialize " + selectionPath.string());
@@ -323,7 +326,7 @@ void Hyprheic::saveSelection(std::string_view output, std::string_view path) {
     const auto lock = lockSelection(selectionPath);
     const auto [root, selections] = readSelection(selectionPath);
     const auto previous           = selections.find(output);
-    const bool letterbox          = previous != selections.end() && previous->second.scale == EWallpaperScale::LETTERBOX;
+    const bool letterbox          = previous != selections.end() && previous->second.scale == eWallpaperScale::LETTERBOX;
     const auto frame              = previous != selections.end() && previous->second.path == path ? previous->second.frame : 0;
     auto*      entry              = json_object_new();
     json_object_set_string_member(entry, "path", std::string{path}.c_str());
@@ -339,11 +342,11 @@ void Hyprheic::saveSelection(std::string_view output, std::string_view path) {
     writeSelection(selectionPath, root.get());
 }
 
-void Hyprheic::advanceFrame(const fs::path& file, const std::string& output, const SWallpaperSelection& expected, std::size_t frame) {
+void Hyprheic::advanceFrame(const Fs::path& file, const std::string& output, const SWallpaperSelection& expected, std::size_t frame) {
     const auto lock = lockSelection(file);
     const auto [root, selections] = readSelection(file);
     const auto current = selections.find(output);
-    if (current == selections.end() || current->second != expected || current->second.progress != EWallpaperProgress::SEQUENTIAL)
+    if (current == selections.end() || current->second != expected || current->second.progress != eWallpaperProgress::SEQUENTIAL)
         return;
     auto* entry = json_object_get_object_member(json_node_get_object(root.get()), output.c_str());
     json_object_set_int_member(entry, "frame", static_cast<gint64>(frame));

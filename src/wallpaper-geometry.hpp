@@ -11,5 +11,5 @@ namespace Hyprheic {
     };
 
     // Output-local transformed pixel coordinates. A zoom box can extend beyond the output.
-    [[nodiscard]] SWallpaperBox wallpaperBox(double imageWidth, double imageHeight, double outputWidth, double outputHeight, EWallpaperScale mode);
+    [[nodiscard]] SWallpaperBox wallpaperBox(double imageWidth, double imageHeight, double outputWidth, double outputHeight, eWallpaperScale mode);
 }

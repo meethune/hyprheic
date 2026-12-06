@@ -43,8 +43,15 @@ static void testChooserResponse() {
     expectError([] { response(2, {}); }, "File chooser failed");
     expectError([] { response(0, {}); }, "exactly one");
     expectError([] { response(0, {"file:///tmp/one.heic", "file:///tmp/two.heic"}); }, "exactly one");
-    for (const auto* uri : {"file://server/tmp/Sky.heic", "https://example.org/Sky.heic", "file:relative.heic", "file:///tmp/bad%zz.heic", "file:///tmp/bad%00.heic",
-                            "file:///tmp/Sky.heic?other", "file:///tmp/Sky.heic#other"})
+    for (const auto* uri : {
+             "file://server/tmp/Sky.heic",
+             "https://example.org/Sky.heic",
+             "file:relative.heic",
+             "file:///tmp/bad%zz.heic",
+             "file:///tmp/bad%00.heic",
+             "file:///tmp/Sky.heic?other",
+             "file:///tmp/Sky.heic#other",
+         })
         expectError([&] { response(0, {uri}); }, "local file");
 
     g_autoptr(GVariant) malformed = g_variant_ref_sink(g_variant_new("(s)", "accepted"));
@@ -92,7 +99,7 @@ static void testInspection(const std::string& self, const std::string& inspector
     const auto                     run = [&](const std::vector<std::string>& argv, std::optional<Hyprheic::TCommandDeadline> deadline) -> Hyprheic::TCommandResult {
         if (argv == expectedFocusArgs) {
             events.emplace_back("focus");
-            return "[{\"name\":\"" + focus + "\",\"focused\":true}]";
+            return R"([{"name":")" + focus + R"(","focused":true}])";
         }
         if (argv == expectedReloadArgs) {
             events.emplace_back("reload");
@@ -215,7 +222,7 @@ static void testLiteralReloadOutput(const std::string& inspector, const std::str
         if (argv.front() == inspector)
             return Hyprheic::runCommand(argv);
         if (argv.back() == "monitors")
-            return "[{\"name\":\"" + output + "\",\"focused\":true}]";
+            return R"([{"name":")" + output + R"(","focused":true}])";
         const std::vector<std::string> expected{"hyprctl", "-i", instance, "hyprheic", "reload " + output};
         check(output != "   " && argv == expected, "A flag-like output must travel with reload as one argument so hyprctl preserves it");
         return "unknown request\n";

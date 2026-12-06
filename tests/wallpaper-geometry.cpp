@@ -4,7 +4,7 @@
 #include <iostream>
 #include <string_view>
 
-using Hyprheic::EWallpaperScale;
+using Hyprheic::eWallpaperScale;
 using Hyprheic::wallpaperBox;
 
 static bool check(std::string_view name, Hyprheic::SWallpaperBox actual, Hyprheic::SWallpaperBox expected) {
@@ -16,7 +16,7 @@ static bool check(std::string_view name, Hyprheic::SWallpaperBox actual, Hyprhei
 }
 
 int main() {
-    using enum EWallpaperScale;
+    using enum eWallpaperScale;
     bool passed = true;
     passed &= check("wide zoom", wallpaperBox(1600, 1200, 1920, 1080, ZOOM), {0, -180, 1920, 1440});
     passed &= check("wide letterbox", wallpaperBox(1600, 1200, 1920, 1080, LETTERBOX), {240, 0, 1440, 1080});

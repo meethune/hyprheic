@@ -1,5 +1,7 @@
 #pragma once
 
+#include <glib.h>
+
 #include <chrono>
 #include <expected>
 #include <functional>
@@ -7,8 +9,6 @@
 #include <string>
 #include <string_view>
 #include <vector>
-
-typedef struct _GVariant GVariant;
 
 namespace Hyprheic {
     using TCommandResult   = std::expected<std::string, std::string>;

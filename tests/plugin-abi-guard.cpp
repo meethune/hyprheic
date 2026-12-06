@@ -40,8 +40,8 @@ WP<const NColorManagement::CImageDescription> NColorManagement::CImageDescriptio
 static const char*                hostHash = nullptr;
 static SP<IPC::Socket1::SCommand> command;
 
-CCompositor::CCompositor(bool) {
-    m_wlEventLoop = wl_event_loop_create();
+CCompositor::CCompositor(bool) : m_wlEventLoop(wl_event_loop_create()) {
+    ;
 }
 
 CCompositor::~CCompositor() {
@@ -85,6 +85,8 @@ bool Monitor::CMonitor::isMirror() {
 void Render::IHyprRenderer::damageMonitor(PHLMONITOR) {
     std::abort();
 }
+// This SDK stub must abort rather than take ownership of the render pass.
+// NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
 void Render::IHyprRenderer::addPassElement(CRenderContext&, UP<IPassElement>&&) {
     std::abort();
 }
@@ -112,6 +114,8 @@ bool IPassElement::disableSimplification(Render::CRenderContext&) {
 bool IPassElement::requiresFullDamage(Render::CRenderContext&) {
     std::abort();
 }
+// This SDK stub must abort rather than take ownership of the render data.
+// NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
 CTexPassElement::CTexPassElement(SRenderData&&) {
     std::abort();
 }
@@ -150,7 +154,7 @@ APICALL EXPORT const char* __hyprland_api_get_hash() {
     return hostHash;
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
     if (argc != 2 || (std::string_view{argv[1]} != "match" && std::string_view{argv[1]} != "mismatch")) {
         std::println(stderr, "Usage: {} <match|mismatch>", argv[0]);
         return 1;
@@ -207,5 +211,13 @@ int main(int argc, char** argv) {
             return 0;
         std::println(stderr, "Unexpected initialization error: {}", error.what());
     } catch (const std::exception& error) { std::println(stderr, "Unexpected exception from initialization: {}", error.what()); }
+    return 1;
+} catch (const std::exception& error) {
+    std::fputs("Unexpected ABI test failure: ", stderr);
+    std::fputs(error.what(), stderr);
+    std::fputc('\n', stderr);
+    return 1;
+} catch (...) {
+    std::fputs("Unexpected non-standard exception in ABI test\n", stderr);
     return 1;
 }
