@@ -34,4 +34,21 @@ if(BUILD_TESTING)
     "-DNM=${CMAKE_NM}"
     "-DPLUGIN=$<TARGET_FILE:hyprheic>"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check-plugin-exports.cmake")
+
+  add_executable(plugin-abi-guard tests/plugin-abi-guard.cpp)
+  set_target_properties(plugin-abi-guard PROPERTIES
+    CXX_STANDARD 26
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF)
+  target_compile_definitions(plugin-abi-guard PRIVATE "HYPRHEIC_TEST_PLUGIN_PATH=\"$<TARGET_FILE:hyprheic>\"")
+  pkg_check_modules(HYPRUTILS REQUIRED IMPORTED_TARGET hyprutils)
+  target_link_libraries(plugin-abi-guard PRIVATE PkgConfig::HYPRLAND PkgConfig::HYPRUTILS ${CMAKE_DL_LIBS})
+  # Export only the host functions the plugin needs; leave its own client hash alone.
+  target_link_options(plugin-abi-guard PRIVATE
+    "LINKER:--export-dynamic-symbol=__hyprland_api_get_hash"
+    "LINKER:--export-dynamic-symbol=_ZN3Log7CLoggerC[12]Ev"
+    "LINKER:--export-dynamic-symbol=_ZN10CHyprColorC[12]Effff")
+  add_dependencies(plugin-abi-guard hyprheic)
+  add_test(NAME plugin-abi-match COMMAND plugin-abi-guard match)
+  add_test(NAME plugin-abi-mismatch COMMAND plugin-abi-guard mismatch)
 endif()
