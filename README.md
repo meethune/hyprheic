@@ -1,0 +1,49 @@
+# hyprheic
+
+hyprheic is a Hyprland plugin for dynamic HEIF wallpapers. The first milestone is a plugin that builds and loads cleanly. HEIF decoding, wallpaper rendering, and automatic switching are not implemented yet.
+
+## Dependencies
+
+- [Hyprland](https://github.com/hyprwm/Hyprland), with development headers for the **exact build** of the running compositor. The initial target is [v0.57.2](https://github.com/hyprwm/Hyprland/tree/v0.57.2). The plugin checks the compositor build hash at load time; a matching release number alone is not enough. Use the same compiler and C++ standard library as the target compositor.
+- [libheif](https://github.com/strukturag/libheif), with development headers and an HEVC decoder (such as libde265) for HEIC inputs.
+- CMake 3.30+, `pkg-config`, Make or another supported CMake generator, and a C++26 compiler. The upstream v0.57.2 Nix build uses GCC 16.
+
+On Kali, the packages to review are `hyprland`, `hyprland-dev`, and `libheif-dev`. The `hyprland` package includes `hyprpm`; its header build also requires `hyprwayland-scanner` and the Hyprland source-build prerequisites. Having the libheif runtime or `heif-dec` installed is not enough to compile the plugin.
+
+## Develop locally
+
+```sh
+cmake -G 'Unix Makefiles' -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure --no-tests=error
+```
+
+CTest checks the exports in `build/libhyprheic.so`. Loading and unloading in a matching Hyprland session is a separate smoke test:
+
+```sh
+hyprctl plugin load "$PWD/build/libhyprheic.so"
+hyprctl plugin list
+hyprctl plugin unload "$PWD/build/libhyprheic.so"
+```
+
+Use the [Hyprland development conventions](https://raw.githubusercontent.com/hyprwm/Hyprland/refs/heads/main/AGENTS.md). The vendored v0.57.2 `.clang-format` uses `PackArguments`, so it requires clang-format 23 or newer; older formatters, including the one pinned by Hyprland's v0.57.2 Nix formatter, cannot read it.
+
+```sh
+clang-format-23 --dry-run --Werror src/main.cpp
+cmake -G 'Unix Makefiles' -S . -B build-clang -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER=clang++-23 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+clang-tidy-23 -p build-clang --checks='clang-analyzer-*' --warnings-as-errors='*' src/main.cpp
+```
+
+Use the Clang compile database for analysis; the GCC build includes `-fno-gnu-unique`, which clang-tidy does not accept. Build the plugin you actually load with the toolchain used for your compositor.
+
+## Packaging
+
+- **hyprpm (non-Nix):** `hyprpm.toml` uses the same CMake build with Unix Makefiles, so it requires `make`. Once the repository is committed and accessible to `hyprpm`, add it with `hyprpm add <repository-url>` and enable `hyprheic`. The compositor SDK and libheif development files must resolve through `pkg-config` in the build environment.
+- **Nix:** `flake.nix` provides a package and dev shell using the pinned Hyprland input and its toolchain, independently of `hyprpm`. From an untracked checkout use `nix build 'path:.#hyprheic'` or `nix develop 'path:.'`. The repository includes `flake.lock`; keep it with `flake.nix` and run `nix flake check --no-update-lock-file 'path:.'` to validate the locked inputs. If consuming this flake with a separately configured Hyprland input, make `hyprheic.inputs.hyprland` follow that input so that compositor and plugin use the same build.
+
+The BSD 3-Clause [license](LICENSE) and build conventions follow [Hyprland](https://github.com/hyprwm/Hyprland) and [hyprland-plugins](https://github.com/hyprwm/hyprland-plugins).
+
+## Wallpaper scheduling
+
+Keep scheduling outside the compositor: a systemd **user** timer will trigger a one-shot service that selects the wallpaper for the current time and tells the running Hyprland instance to apply it. No standalone daemon. Ship the units once the plugin has a working command to apply a wallpaper; the build and packaging paths must not enable them automatically. Before implementing selection, decide how the first supported wallpaper format maps the time of day to a HEIF image item, and use representative fixtures to verify it.

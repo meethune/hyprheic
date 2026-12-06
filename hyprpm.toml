@@ -1,0 +1,12 @@
+[repository]
+name = "hyprheic"
+authors = ["hyprheic contributors"]
+
+[hyprheic]
+description = "Dynamic HEIF wallpaper plugin for Hyprland"
+authors = ["hyprheic contributors"]
+output = "build/libhyprheic.so"
+build = [
+    "cmake -G 'Unix Makefiles' -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF",
+    "cmake --build build",
+]
