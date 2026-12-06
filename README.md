@@ -1,6 +1,6 @@
 # hyprheic
 
-hyprheic is a Hyprland plugin for dynamic HEIF wallpapers. The first milestone is a plugin that builds and loads cleanly. HEIF decoding, wallpaper rendering, and automatic switching are not implemented yet.
+hyprheic is a Hyprland plugin for dynamic HEIF wallpapers. The scaffold builds and has been verified to load and unload in a live Hyprland v0.57.2 session. HEIF decoding, wallpaper rendering, and automatic switching are not implemented yet.
 
 ## Dependencies
 
@@ -18,12 +18,15 @@ cmake --build build
 ctest --test-dir build --output-on-failure --no-tests=error
 ```
 
-CTest checks the plugin exports and exercises matching and mismatched ABI hashes without starting Hyprland. Loading and unloading in a matching Hyprland session is a separate smoke test:
+CTest checks the plugin exports and exercises matching and mismatched ABI hashes without starting Hyprland. In a separate live smoke test on `rednix`, the Nix-built `hyprheic` v0.1.0 appeared in the plugin list after loading and disappeared after unloading. The existing plugin list was restored, and the compositor remained responsive.
+
+To repeat the smoke test from a matching Hyprland session (use the package's `lib/libhyprheic.so` path for a Nix build):
 
 ```sh
 hyprctl plugin load "$PWD/build/libhyprheic.so"
 hyprctl plugin list
 hyprctl plugin unload "$PWD/build/libhyprheic.so"
+hyprctl plugin list
 ```
 
 Use the [Hyprland development conventions](https://raw.githubusercontent.com/hyprwm/Hyprland/refs/heads/main/AGENTS.md). The vendored v0.57.2 `.clang-format` uses `PackArguments`, so it requires clang-format 23 or newer; older formatters, including the one pinned by Hyprland's v0.57.2 Nix formatter, cannot read it.
