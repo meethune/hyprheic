@@ -50,8 +50,8 @@ struct SFiles {
         file << json;
     }
 
-    std::string entry() const {
-        return "{\"path\":\"" + (directory / " wallpaper.heic ").string() + "\\n\",\"scale\":\"letterbox\",\"frame\":1}";
+    std::string entry(std::string_view fields = R"(,"frame":1)") const {
+        return "{\"path\":\"" + (directory / " wallpaper.heic ").string() + "\\n\",\"scale\":\"letterbox\"" + std::string{fields} + '}';
     }
 };
 
@@ -67,6 +67,107 @@ static std::string queue(Hyprheic::CWallpaperLoader& loader, std::string_view co
 static void waitReady(Hyprheic::CWallpaperLoader& loader) {
     pollfd fd{loader.fd(), POLLIN, 0};
     require(poll(&fd, 1, 3000) == 1 && (fd.revents & POLLIN), "worker did not signal readiness");
+}
+
+static void expectFrame(const std::optional<Hyprheic::SDecodedWallpaper>& image, std::size_t frame) {
+    require(image && !image->rgba.empty() && image->rgba.front() == (frame == 0 ? 255 : 0), "Wrong frame pixels");
+}
+
+static void staticFrames(const SFiles& files) {
+    Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
+    for (const auto& [fields, frame] : {std::pair{R"(,"frame":1)", 1U}, std::pair{R"(,"progress":"static","frame":2)", 0U},
+                                      std::pair{R"(,"frame":"1")", 0U}, std::pair{"", 0U}}) {
+        files.write("{\"DP-1\":" + files.entry(fields) + '}');
+        const auto status = queue(loader, "hyprheic reload DP-1");
+        waitReady(loader);
+        const auto error = loader.dispatchReady([frame](const auto&, const auto& image) -> std::string {
+            expectFrame(image, frame);
+            return {};
+        });
+        require(error.empty(), "Static load failed: " + error);
+        require(loader.command(status, {}).starts_with("applied\n"), "Static frame was not applied");
+    }
+}
+
+static void randomFrames(const SFiles& files) {
+    const auto config = "{\"DP-1\":" + files.entry(R"(,"progress":"random","frame":1)") + '}';
+    files.write(config);
+    std::size_t draw = 0;
+    Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }, [&](std::size_t count) {
+                                         require(count == 2, "Wrong number of frames offered for random selection");
+                                         return draw++;
+                                     }};
+    for (std::size_t frame : {0U, 1U}) {
+        const auto status = queue(loader, "hyprheic reload DP-1");
+        waitReady(loader);
+        const auto error = loader.dispatchReady([frame](const auto&, const auto& image) -> std::string {
+            expectFrame(image, frame);
+            return {};
+        });
+        require(error.empty() && loader.command(status, {}).starts_with("applied\n"), "Random frame was not applied");
+        require(Hyprheic::readSelections(files.settings()).at("DP-1").frame == 1, "Random load changed the saved frame");
+    }
+}
+
+static void sequentialFrames(const SFiles& files) {
+    files.write("{\"DP-1\":" + files.entry(R"(,"progress":"sequential")") + ",\"DP-2\":" + files.entry() + '}');
+    std::size_t shown = 0;
+    const auto load = [&](auto& loader, std::size_t frame) {
+        const auto status = queue(loader, "hyprheic reload DP-1");
+        waitReady(loader);
+        auto error = loader.dispatchReady([&](const auto&, const auto& image) -> std::string {
+            expectFrame(image, frame);
+            ++shown;
+            return {};
+        });
+        require(error.empty(), error);
+        if (loader.command(status, {}) == "pending") {
+            waitReady(loader);
+            error = loader.dispatchReady([](const auto&, const auto&) -> std::string { throw std::runtime_error("Frame applied twice"); });
+        }
+        require(error.empty() && loader.command(status, {}).starts_with("applied\n"), "Sequential load did not complete");
+        const auto settings = Hyprheic::readSelections(files.settings());
+        require(settings.at("DP-1").frame == 1 - frame, "Sequential load did not save the next frame");
+        require(settings.at("DP-2").frame == 1, "Sequential load changed another output");
+    };
+    {
+        Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
+        load(loader, 0);
+    }
+    Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
+    load(loader, 1);
+    load(loader, 0);
+    require(shown == 3, "Expected three applied frames");
+}
+
+static void sequentialRetention(const SFiles& files) {
+    const auto config = "{\"DP-1\":" + files.entry(R"(,"progress":"sequential","frame":0)") + '}';
+    const auto edited = "{\"DP-1\":" + files.entry(R"(,"progress":"static","frame":0)") + '}';
+    files.write(config);
+    Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
+    const auto old = queue(loader, "hyprheic reload DP-1");
+    waitReady(loader);
+    const auto latest = queue(loader, "hyprheic reload DP-1");
+    loader.dispatchReady([](const auto&, const auto&) -> std::string { throw std::runtime_error("Superseded frame was applied"); });
+    require(loader.command(old, {}) == "superseded", "Old request not superseded");
+    waitReady(loader);
+    loader.dispatchReady([](const auto&, const auto& image) -> std::string {
+        expectFrame(image, 0);
+        return "test upload failed";
+    });
+    require(loader.command(latest, {}).starts_with("failed "), "Upload failure not reported");
+    require(Hyprheic::readSelections(files.settings()).at("DP-1").frame == 0, "Failed or superseded load advanced frame");
+
+    const auto changed = queue(loader, "hyprheic reload DP-1");
+    waitReady(loader);
+    files.write(edited);
+    loader.dispatchReady([](const auto&, const auto&) -> std::string { return {}; });
+    if (loader.command(changed, {}) == "pending") {
+        waitReady(loader);
+        loader.dispatchReady([](const auto&, const auto&) -> std::string { throw std::runtime_error("Frame applied twice"); });
+    }
+    const auto setting = Hyprheic::readSelections(files.settings()).at("DP-1");
+    require(setting.frame == 0 && setting.progress == Hyprheic::EWallpaperProgress::STATIC, "A sequential load overwrote an edited selection");
 }
 
 static void exactPathAfterPublication(const SFiles& files) {
@@ -238,6 +339,14 @@ int main(int argc, char** argv) try {
         rejectStatusFromPreviousLoader(files);
     else if (mode == "startup")
         restoreConnectedOutputs(files);
+    else if (mode == "static")
+        staticFrames(files);
+    else if (mode == "random")
+        randomFrames(files);
+    else if (mode == "sequential")
+        sequentialFrames(files);
+    else if (mode == "sequential-retention")
+        sequentialRetention(files);
     else if (mode == "failure")
         reloadFailuresRetain(files);
     else if (mode == "supersession")

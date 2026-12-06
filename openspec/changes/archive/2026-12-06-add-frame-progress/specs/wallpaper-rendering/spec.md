@@ -1,0 +1,81 @@
+# Wallpaper Rendering Delta
+
+## MODIFIED Requirements
+
+### Requirement: Restore and reload wallpapers per output
+
+The plugin SHALL load saved wallpaper settings for connected outputs at startup without blocking the compositor on file I/O or decoding. It SHALL provide a documented manual reload for one or all outputs. Outputs with no selection SHALL keep their normal background; a valid all-output reload SHALL restore the normal background on outputs whose entries were removed.
+
+#### Scenario: Restore two saved selections
+- **GIVEN** two connected outputs have distinct valid entries and another has no entry
+- **WHEN** the plugin starts
+- **THEN** each configured output shows its own saved path and scale with the frame chosen by its `progress` mode
+- **AND** the unconfigured output keeps its normal background
+
+#### Scenario: Reload manual config edits
+- **WHEN** the user edits `scale`, `frame`, or `progress` and reloads that output
+- **THEN** the plugin applies that output's edited settings without changing other outputs
+
+#### Scenario: Remove a configured background
+- **WHEN** the user removes an output's entry from a valid config and reloads all outputs
+- **THEN** that output returns to its normal background without stopping or reconfiguring any other wallpaper provider
+
+### Requirement: Display the configured still image
+
+The plugin SHALL use the per-output `progress` setting to choose a frame on load, using the decoder's existing top-level still image order. The supported modes SHALL be `static` (the default), `random`, and `sequential`. In `static` mode the plugin SHALL use the manually configured `frame` or fall back to frame `0` (the primary item) if the value is missing or invalid. Wallpaper loads in `static` mode SHALL NOT update the saved index.
+
+#### Scenario: Restore a non-primary frame
+- **GIVEN** `progress` is omitted or set to `static`
+- **WHEN** startup reads `frame: 1` for a HEIC with a decodable secondary still image
+- **THEN** the output displays that item and keeps displaying it until the wallpaper is changed
+- **AND** the saved frame is not changed by the load
+
+#### Scenario: Fall back to the primary frame in static mode
+- **GIVEN** a wallpaper entry otherwise valid for `static` mode
+- **WHEN** `frame` is missing, is not a nonnegative integer, or is outside the image's frame range
+- **THEN** the plugin displays frame `0` without rewriting the saved index
+
+### Requirement: Keep the last working background on load failure
+
+The plugin SHALL adopt a replacement only after it is ready to draw. Failed or superseded loads SHALL NOT replace the current background or modify saved choices. The plugin SHALL report failures and SHALL remove its own drawing on unload without changing saved choices.
+
+#### Scenario: A requested replacement fails
+- **GIVEN** an output displays a working wallpaper
+- **WHEN** the replacement cannot be read, has an invalid scale, or the chosen image cannot be decoded or uploaded
+- **THEN** the current wallpaper remains visible and the failure is reported
+
+#### Scenario: A newer load overtakes an older one
+- **WHEN** two reloads target the same output and the older one finishes last
+- **THEN** the older result is not applied over the newer request
+
+#### Scenario: Unload during a load
+- **WHEN** the plugin is unloaded while a wallpaper update is queued or in progress
+- **THEN** queued and unpublished updates are discarded, and the normal background is restored when unload completes
+- **AND** an active read or decode can delay unload; its result is not applied during teardown
+- **AND** the saved config remains unchanged
+
+## ADDED Requirements
+
+### Requirement: Choose a random still image on load
+
+For `progress: random`, the plugin SHALL choose a random frame on each wallpaper load independently of the saved `frame`. The load SHALL NOT update the saved index.
+
+#### Scenario: Load a random frame from a two-frame image
+- **GIVEN** a HEIC with two decodable frames and `progress: random`
+- **WHEN** the wallpaper is loaded
+- **THEN** the plugin selects and displays one of the two frames without updating `frame`
+
+### Requirement: Persist sequential frame progression on load
+
+For `progress: sequential`, the plugin SHALL start with frame `0` and use the saved `frame` on subsequent loads. After successfully applying the chosen frame, the plugin SHALL save the next index in the same output's `frame` field, wrapping to `0` after the last index. Failed or superseded loads SHALL NOT advance the index.
+
+#### Scenario: Display both frames and wrap to the first
+- **GIVEN** a two-frame HEIC configured with `progress: sequential` and no saved index or `frame: 0`
+- **WHEN** three loads complete successfully
+- **THEN** the output displays frames `0`, `1`, and `0` in that order
+- **AND** the saved `frame` after each load is `1`, `0`, and `1`, respectively
+
+#### Scenario: Resume using the saved index
+- **GIVEN** a successful sequential load saved `frame: 1`
+- **WHEN** the plugin is unloaded and loaded again with the same selection file
+- **THEN** it displays frame `1` before updating the saved index

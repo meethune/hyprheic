@@ -12,10 +12,19 @@ namespace Hyprheic {
         LETTERBOX
     };
 
+    enum class EWallpaperProgress {
+        STATIC,
+        RANDOM,
+        SEQUENTIAL,
+    };
+
     struct SWallpaperSelection {
-        std::string     path;
-        EWallpaperScale scale = EWallpaperScale::ZOOM;
-        std::size_t     frame = 0;
+        std::string        path;
+        EWallpaperScale    scale    = EWallpaperScale::ZOOM;
+        std::size_t        frame    = 0;
+        EWallpaperProgress progress = EWallpaperProgress::STATIC;
+
+        bool operator==(const SWallpaperSelection&) const = default;
     };
 
     using TWallpaperSelections = std::map<std::string, SWallpaperSelection, std::less<>>;
@@ -25,4 +34,5 @@ namespace Hyprheic {
 
     // Update one monitor's selection or throw std::runtime_error without replacing the previous file.
     void saveSelection(std::string_view output, std::string_view path);
+    void advanceFrame(const std::filesystem::path& file, const std::string& output, const SWallpaperSelection& expected, std::size_t frame);
 }

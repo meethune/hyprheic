@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -13,6 +14,8 @@
 struct heif_image;
 
 namespace Hyprheic {
+    using TSelectHeicFrame = std::function<std::size_t(std::size_t)>;
+
     struct SMetadataBlock {
         std::uint32_t             id = 0;
         std::string               type;
@@ -62,8 +65,8 @@ namespace Hyprheic {
       private:
         CDecodedImage() = default;
         friend std::expected<CDecodedImage, std::string> decodeHeicFrame(const std::filesystem::path& path, std::size_t frame);
-        friend std::expected<SPackedRgba, std::string>   decodeHeicWallpaper(const std::filesystem::path& path, std::size_t frame, std::uint64_t maxPixels);
-        static std::expected<CDecodedImage, std::string> decodeFrame(const std::filesystem::path& path, std::size_t frame, std::uint64_t maxPixels);
+        friend std::expected<SPackedRgba, std::string>   decodeHeicWallpaper(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels);
+        static std::expected<CDecodedImage, std::string> decodeFrame(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels);
 
         struct SImageDeleter {
             bool ownsLibraryReference = false;
@@ -86,4 +89,6 @@ namespace Hyprheic {
     inline constexpr std::uint64_t WALLPAPER_MAX_PIXELS = 1ULL << 25;
     // Decodes and composites over black into opaque, tightly packed RGBA8. maxPixels may only tighten the default cap.
     [[nodiscard]] std::expected<SPackedRgba, std::string> decodeHeicWallpaper(const std::filesystem::path& path, std::size_t frame, std::uint64_t maxPixels = WALLPAPER_MAX_PIXELS);
+    [[nodiscard]] std::expected<SPackedRgba, std::string> decodeHeicWallpaper(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame,
+                                                                              std::uint64_t maxPixels = WALLPAPER_MAX_PIXELS);
 }

@@ -7,6 +7,8 @@
 #include <charconv>
 #include <format>
 #include <limits>
+#include <memory>
+#include <random>
 #include <stdexcept>
 #include <system_error>
 #include <fcntl.h>
@@ -17,7 +19,12 @@
 
 using namespace Hyprheic;
 
-static std::expected<SDecodedWallpaper, std::string> decodeWallpaper(const SWallpaperSelection& setting) {
+static std::size_t randomIndex(std::size_t count) {
+    std::random_device source;
+    return std::uniform_int_distribution<std::size_t>{0, count - 1}(source);
+}
+
+static std::expected<SDecodedWallpaper, std::string> decodeWallpaper(const SWallpaperSelection& setting, const CWallpaperLoader::TRandomFrame& randomFrame) {
     // Reopen the verified regular file by descriptor: a stale selection must not block on a FIFO,
     // including when its pathname is replaced between validation and libheif's open.
     const Hyprutils::OS::CFileDescriptor file{open(setting.path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
@@ -27,13 +34,22 @@ static std::expected<SDecodedWallpaper, std::string> decodeWallpaper(const SWall
     if (fstat(file.get(), &info) != 0 || !S_ISREG(info.st_mode))
         return std::unexpected("Read HEIC: expected a regular file");
 
-    auto image = decodeHeicWallpaper(std::filesystem::path{"/proc/self/fd"} / std::to_string(file.get()), setting.frame);
+    std::optional<std::size_t> followingFrame;
+    auto                       image = decodeHeicWallpaper(std::filesystem::path{"/proc/self/fd"} / std::to_string(file.get()), [&](std::size_t count) {
+        if (setting.progress == EWallpaperProgress::RANDOM)
+            return randomFrame ? randomFrame(count) : randomIndex(count);
+        const auto frame = setting.frame < count ? setting.frame : 0;
+        if (setting.progress == EWallpaperProgress::SEQUENTIAL)
+            followingFrame = (frame + 1) % count;
+        return frame;
+    });
     if (!image)
         return std::unexpected(std::move(image.error()));
-    return SDecodedWallpaper{setting, image->width, image->height, image->stride, std::move(image->rgba)};
+    return SDecodedWallpaper{setting, image->width, image->height, image->stride, std::move(image->rgba), followingFrame};
 }
 
-CWallpaperLoader::CWallpaperLoader(TConfigPath configPath) : m_configPath(std::move(configPath)), m_event(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {
+CWallpaperLoader::CWallpaperLoader(TConfigPath configPath, TRandomFrame randomFrame) :
+    m_configPath(std::move(configPath)), m_randomFrame(std::move(randomFrame)), m_event(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {
     if (!m_event.isValid())
         throw std::system_error(errno, std::generic_category(), "hyprheic: eventfd");
     m_worker = std::jthread{[this](std::stop_token stop) { run(stop); }};
@@ -137,7 +153,8 @@ void CWallpaperLoader::remember(TId id) {
 }
 
 void CWallpaperLoader::complete(TId id, const std::string& output, std::string error, std::string path, bool superseded) {
-    m_latest.erase(output);
+    if (const auto latest = m_latest.find(output); latest != m_latest.end() && latest->second == id)
+        m_latest.erase(latest);
     auto& entry = m_requests.at(id);
     entry.superseded |= superseded;
     if (!error.empty() && entry.failure.empty())
@@ -172,14 +189,28 @@ std::string CWallpaperLoader::dispatchReady(const TApply& apply) {
     } while (readSize < 0 && errno == EINTR);
 
     std::optional<SResult> result;
+    std::optional<SSaved>  saved;
     {
         const std::lock_guard lock{m_mutex};
         result.swap(m_result);
+        saved.swap(m_saved);
+        m_dispatching = result.has_value();
     }
-    m_ready.notify_one();
+    if (saved) {
+        m_ready.notify_one();
+        complete(saved->job.id, saved->job.output, {}, std::move(saved->path));
+        return std::move(saved->diagnostic);
+    }
     if (!result)
         return {};
 
+    // Don't let the worker read another job until this callback returns the cursor, if any.
+    const auto finishDispatch = [this](CWallpaperLoader*) {
+        const std::lock_guard lock{m_mutex};
+        m_dispatching = false;
+        m_ready.notify_one();
+    };
+    const std::unique_ptr<CWallpaperLoader, decltype(finishDispatch)> dispatch{this, finishDispatch};
     const auto& [id, output, remove] = result->job;
     const auto latest                = m_latest.find(output);
     if (latest == m_latest.end() || latest->second != id)
@@ -192,6 +223,12 @@ std::string CWallpaperLoader::dispatchReady(const TApply& apply) {
     }
     auto& image = *result->loaded;
     auto  error = apply(output, image);
+    if (image && error.empty() && image->followingFrame) {
+        m_latest.erase(latest); // A new request cannot supersede a frame already applied.
+        const std::lock_guard lock{m_mutex};
+        m_advance.emplace(std::move(result->job), std::move(image->setting), *image->followingFrame);
+        return {};
+    }
     complete(id, output, error, image && error.empty() ? std::move(image->setting.path) : std::string{});
     return error;
 }
@@ -199,15 +236,35 @@ std::string CWallpaperLoader::dispatchReady(const TApply& apply) {
 void CWallpaperLoader::run(std::stop_token stop) {
     TId                                              lastId = 0;
     std::expected<TWallpaperSelections, std::string> config;
-    while (!stop.stop_requested()) {
+    std::filesystem::path                            configPath;
+    for (;;) {
         SJob job;
+        std::optional<SAdvance> advance;
         {
             std::unique_lock lock{m_mutex};
-            if (!m_ready.wait(lock, stop, [this] { return !m_result && !m_jobs.empty(); }) || stop.stop_requested())
+            m_ready.wait(lock, stop, [this] { return !m_dispatching && (m_advance || (!m_result && !m_saved && !m_jobs.empty())); });
+            advance.swap(m_advance);
+            if (!advance && stop.stop_requested())
                 return;
-            const auto next = std::ranges::min_element(m_jobs, {}, [](const auto& item) { return item.second.id; });
-            job             = std::move(next->second);
-            m_jobs.erase(next);
+            if (!advance) {
+                const auto next = std::ranges::min_element(m_jobs, {}, [](const auto& item) { return item.second.id; });
+                job             = std::move(next->second);
+                m_jobs.erase(next);
+            }
+        }
+        if (advance) {
+            std::string diagnostic;
+            try {
+                advanceFrame(configPath, advance->job.output, advance->setting, advance->frame);
+            } catch (const std::exception& e) { diagnostic = "Wallpaper applied but could not save the next frame: " + std::string{e.what()}; }
+            if (stop.stop_requested())
+                return;
+            {
+                const std::lock_guard lock{m_mutex};
+                m_saved.emplace(std::move(advance->job), std::move(advance->setting.path), std::move(diagnostic));
+            }
+            signalReady();
+            continue;
         }
 
         TLoaded loaded;
@@ -215,13 +272,14 @@ void CWallpaperLoader::run(std::stop_token stop) {
             if (lastId != job.id) {
                 lastId = job.id;
                 try {
-                    config = readSelections(m_configPath());
+                    configPath = m_configPath();
+                    config     = readSelections(configPath);
                 } catch (const std::exception& e) { config = std::unexpected(e.what()); }
             }
             if (!config)
                 loaded = std::unexpected(config.error());
             else if (const auto entry = config->find(job.output); entry != config->end()) {
-                if (auto image = decodeWallpaper(entry->second); image)
+                if (auto image = decodeWallpaper(entry->second, m_randomFrame); image)
                     loaded = std::move(*image);
                 else
                     loaded = std::unexpected(job.output + ": " + image.error());
@@ -235,10 +293,14 @@ void CWallpaperLoader::run(std::stop_token stop) {
             const std::lock_guard lock{m_mutex};
             m_result.emplace(std::move(job), std::move(loaded));
         }
-        constexpr std::uint64_t WAKE    = 1;
-        ssize_t                 written = 0;
-        do {
-            written = write(fd(), &WAKE, sizeof(WAKE));
-        } while (written < 0 && errno == EINTR);
+        signalReady();
     }
+}
+
+void CWallpaperLoader::signalReady() const {
+    constexpr std::uint64_t WAKE    = 1;
+    ssize_t                 written = 0;
+    do {
+        written = write(fd(), &WAKE, sizeof(WAKE));
+    } while (written < 0 && errno == EINTR);
 }

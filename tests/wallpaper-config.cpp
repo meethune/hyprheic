@@ -130,25 +130,29 @@ static void testSettings(const fs::path& base) {
     require(setenv("XDG_CONFIG_HOME", base.c_str(), 1) == 0, "Cannot set XDG_CONFIG_HOME");
     const auto file = selectionPath(base);
     fs::create_directories(file.parent_path());
-    writeBytes(file, R"({"DP-1":{"path":"/old.heic","scale":"letterbox","frame":2},"DP-2":"/legacy.heic","DP-3":{"path":"/defaults.heic"}})");
+    writeBytes(file, R"({"DP-1":{"path":"/old.heic","scale":"letterbox","frame":2,"progress":"sequential"},"DP-2":"/legacy.heic","DP-3":{"path":"/defaults.heic"}})");
     require(Hyprheic::selectionConfigPath() == file, "Reader and writer use different config paths");
     const auto entries = Hyprheic::readSelections(file);
     require(entries.size() == 3, "Wrong number of loaded entries");
     const auto& chosen = entries.at("DP-1");
-    require(chosen.path == "/old.heic" && chosen.scale == Hyprheic::EWallpaperScale::LETTERBOX && chosen.frame == 2, "Explicit settings not loaded");
+    require(chosen.path == "/old.heic" && chosen.scale == Hyprheic::EWallpaperScale::LETTERBOX && chosen.frame == 2 &&
+                chosen.progress == Hyprheic::EWallpaperProgress::SEQUENTIAL,
+            "Explicit settings not loaded");
     for (const auto output : {"DP-2", "DP-3"}) {
         const auto& defaults = entries.at(output);
-        require(defaults.path == (output == "DP-2"sv ? "/legacy.heic" : "/defaults.heic") && defaults.scale == Hyprheic::EWallpaperScale::ZOOM && defaults.frame == 0,
+        require(defaults.path == (output == "DP-2"sv ? "/legacy.heic" : "/defaults.heic") && defaults.scale == Hyprheic::EWallpaperScale::ZOOM && defaults.frame == 0 &&
+                    defaults.progress == Hyprheic::EWallpaperProgress::STATIC,
                 "Legacy or omitted settings did not receive defaults");
     }
     require(Hyprheic::readSelections(base / "missing.json").empty(), "A missing config is not an empty selection");
     Hyprheic::saveSelection("DP-1", "/old.heic");
     auto saved = readBytes(file);
-    require(saved.contains(R"("scale":"letterbox","frame":2)"), "Reselecting the same path changed its settings");
+    require(saved.contains(R"("scale":"letterbox","frame":2)") && saved.contains(R"("progress":"sequential")"), "Reselecting the same path changed its settings");
     require(saved.contains(R"("DP-2":"/legacy.heic")") && saved.contains(R"("DP-3":{"path":"/defaults.heic"})"), "Reselecting changed another output");
     Hyprheic::saveSelection("DP-1", "/new.heic");
     saved = readBytes(file);
-    require(saved.contains(R"("path":"/new.heic","scale":"letterbox","frame":0)"), "Changing the path did not preserve scale and reset frame");
+    require(saved.contains(R"("path":"/new.heic","scale":"letterbox","frame":0)") && saved.contains(R"("progress":"sequential")"),
+            "Changing the path did not preserve scale and progress and reset frame");
 }
 
 static void testInvalidInput(const fs::path& base) {
@@ -164,6 +168,37 @@ static void testInvalidInput(const fs::path& base) {
     require(readBytes(selectionPath(base)) == previous, "Invalid input changed the previous selection");
 }
 
+static void testInvalidStaticFrame(const fs::path& base) {
+    fs::create_directories(base);
+    const auto file = base / "selection.json";
+    for (const auto frame : {"-1", "1.5", "1e0", "\"1\"", "null", "18446744073709551617 \t\r\n"}) {
+        writeBytes(file, std::string{R"({"DP-1":{"path":"/old.heic","frame":)"} + frame + "}}");
+        require(Hyprheic::readSelections(file).at("DP-1").frame == 0, "Invalid static frame did not fall back to 0");
+    }
+}
+
+static void testNonfiniteFrameAfterWrite(const fs::path& base) {
+    require(setenv("XDG_CONFIG_HOME", base.c_str(), 1) == 0, "Cannot set XDG_CONFIG_HOME");
+    const auto file = selectionPath(base);
+    fs::create_directories(file.parent_path());
+    constexpr auto INPUT = R"({"DP-1":{"path":"/old.heic","frame":2,"progress":"sequential"},)"
+                           R"("DP-2":{"path":"/static.heic","frame":1e9999},"DP-3":{"path":"/nested.heic","frame":[-1e9999]}})"sv;
+    for (const bool advance : {false, true}) {
+        writeBytes(file, INPUT);
+        const auto entries = Hyprheic::readSelections(file);
+        require(entries.at("DP-2").frame == 0 && entries.at("DP-3").frame == 0, "Nonfinite static frame did not fall back to 0");
+        require(readBytes(file) == INPUT, "Loading invalid static frames changed the config");
+        if (advance)
+            Hyprheic::advanceFrame(file, "DP-1", entries.at("DP-1"), 3);
+        else
+            Hyprheic::saveSelection("DP-1", "/new.heic");
+        const auto  saved   = Hyprheic::readSelections(file);
+        const auto& updated = saved.at("DP-1");
+        require(updated.path == (advance ? "/old.heic" : "/new.heic") && updated.frame == (advance ? 3U : 0U), "Write did not update the selected output");
+        require(saved.at("DP-2") == entries.at("DP-2") && saved.at("DP-3") == entries.at("DP-3"), "Write changed another output's settings");
+    }
+}
+
 static void testMalformedConfig(const fs::path& base) {
     require(setenv("XDG_CONFIG_HOME", base.c_str(), 1) == 0, "Cannot set XDG_CONFIG_HOME");
     const auto file = selectionPath(base);
@@ -174,15 +209,14 @@ static void testMalformedConfig(const fs::path& base) {
              "{}/* comment */"sv,
              "{\"DP-1\":\"/old\x01.heic\"}"sv,
              R"({"DP-1":"/old.heic",})"sv,
+             "{18446744073709551617 \t\r\n:\"/old.heic\"}"sv,
              R"({"DP-1":"/old.heic","DP-\u0031":"/other.heic"})"sv,
              R"({"DP-1":"/old.heic","DP-2":null})"sv,
              R"({"DP-1":{"path":"/old.heic","scale":"stretch"}})"sv,
              R"({"DP-1":{"path":"/old.heic","scale":null}})"sv,
-             R"({"DP-1":{"path":"/old.heic","frame":-1}})"sv,
-             R"({"DP-1":{"path":"/old.heic","frame":1.5}})"sv,
-             R"({"DP-1":{"path":"/old.heic","frame":"1"}})"sv,
-             R"({"DP-1":{"path":"/old.heic","frame":18446744073709551616}})"sv,
+             R"({"DP-1":{"path":"/old.heic","progress":"invalid"}})"sv,
              R"({"DP-1":{"path":"/old.heic","p\u0061th":"/duplicate.heic"}})"sv,
+             R"({"DP-1":{"path":"/old.heic","frame":{"x":1e9999,"\u0078":0}}})"sv,
              R"({"DP-1":"relative.heic"})"sv,
              R"({"":"/old.heic"})"sv,
              R"({"DP-1":"/old.heic\u0000extra"})"sv,
@@ -307,6 +341,8 @@ int main() {
         testSettings(temp.directory / "settings");
         testXdgFallback(temp.directory);
         testInvalidInput(temp.directory / "invalid-input");
+        testInvalidStaticFrame(temp.directory / "invalid-static-frame");
+        testNonfiniteFrameAfterWrite(temp.directory / "nonfinite-frame-after-write");
         testMalformedConfig(temp.directory / "malformed-config");
         testConcurrentSaves(temp.directory / "concurrent");
         testUnreadableConfig(temp.directory / "unreadable-config");

@@ -20,15 +20,17 @@ namespace Hyprheic {
         std::uint32_t             height = 0;
         std::uint32_t             stride = 0;
         std::vector<std::uint8_t> rgba;
+        std::optional<std::size_t> followingFrame;
     };
 
     // The public API belongs to the compositor thread. The worker owns no compositor objects.
     class CWallpaperLoader {
       public:
         using TConfigPath = std::function<std::filesystem::path()>;
+        using TRandomFrame = std::function<std::size_t(std::size_t)>;
         using TApply      = std::function<std::string(const std::string&, std::optional<SDecodedWallpaper>&)>;
 
-        explicit CWallpaperLoader(TConfigPath configPath = selectionConfigPath);
+        explicit CWallpaperLoader(TConfigPath configPath = selectionConfigPath, TRandomFrame randomFrame = {});
         ~CWallpaperLoader();
 
         int         fd() const;
@@ -54,6 +56,18 @@ namespace Hyprheic {
             TLoaded loaded;
         };
 
+        struct SAdvance {
+            SJob                job;
+            SWallpaperSelection setting;
+            std::size_t         frame;
+        };
+
+        struct SSaved {
+            SJob        job;
+            std::string path;
+            std::string diagnostic;
+        };
+
         struct SRequest {
             std::size_t remaining  = 0;
             bool        all        = false;
@@ -70,6 +84,7 @@ namespace Hyprheic {
         void                           complete(TId id, const std::string& output, std::string error = {}, std::string path = {}, bool superseded = false);
         void                           remember(TId id);
         void                           run(std::stop_token stop);
+        void                           signalReady() const;
 
         const std::string              m_generation = newGeneration();
         TId                            m_lastId     = 0;
@@ -78,12 +93,16 @@ namespace Hyprheic {
         std::map<std::string, TId>     m_latest;
 
         TConfigPath                    m_configPath;
+        TRandomFrame                   m_randomFrame;
         Hyprutils::OS::CFileDescriptor m_event;
         std::mutex                     m_mutex;
         std::condition_variable_any    m_ready;
         // At most one waiting job per connected output, plus one in-flight decode OR one ready image.
         std::map<std::string, SJob> m_jobs;
         std::optional<SResult>      m_result;
+        bool                        m_dispatching = false;
+        std::optional<SAdvance>     m_advance;
+        std::optional<SSaved>       m_saved;
         std::jthread                m_worker;
     };
 }

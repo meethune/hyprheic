@@ -6,6 +6,7 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
@@ -38,6 +39,9 @@ class CSelectionFd {
 
     CSelectionFd(const CSelectionFd&)            = delete;
     CSelectionFd& operator=(const CSelectionFd&) = delete;
+    CSelectionFd(CSelectionFd&& other) noexcept : m_fd(std::exchange(other.m_fd, -1)) {
+        ;
+    }
 
     int           get() const {
         return m_fd;
@@ -66,7 +70,7 @@ static bool isUtf8(std::string_view text) {
     return text.empty() || g_utf8_validate_len(text.data(), text.size(), nullptr);
 }
 
-static std::size_t countMembers(std::string_view text, const fs::path& path) {
+static std::size_t checkLiterals(std::string& text, const fs::path& path) {
     // JSON-GLib exposes C strings, accepts raw control bytes, and collapses duplicate
     // members. Check literals and count separators before the parser can lose information.
     bool        quoted  = false;
@@ -76,20 +80,32 @@ static std::size_t countMembers(std::string_view text, const fs::path& path) {
         if (byte == '"')
             quoted = !quoted;
         else if (quoted && byte == '\\') {
-            if (text.substr(++i).starts_with("u0000"))
+            if (std::string_view{text}.substr(++i).starts_with("u0000"))
                 throw std::runtime_error("NUL escape in " + path.string());
         } else if (quoted && static_cast<unsigned char>(byte) < 0x20)
             throw std::runtime_error("Unescaped control character in " + path.string());
         else if (!quoted && byte == ':')
             ++members;
         else if (!quoted && (byte == '-' || (byte >= '0' && byte <= '9'))) {
-            // The only numeric values in this schema are frame integers. Check
-            // before JSON-GLib reduces them to signed 64-bit values.
-            std::int64_t frame      = 0;
-            const auto [end, error] = std::from_chars(text.data() + i, text.data() + text.size(), frame);
-            if (error != std::errc{} || !std::in_range<std::size_t>(frame) || (end != text.data() + text.size() && (*end == '.' || *end == 'e' || *end == 'E')))
-                throw std::runtime_error("Expected a nonnegative frame integer in range in " + path.string());
-            i = static_cast<std::size_t>(end - text.data()) - 1;
+            // Keep overflowing integers invalid rather than letting JSON-GLib narrow them to int64.
+            const auto token  = std::string_view{text}.substr(i);
+            const auto length = token.find_first_not_of("0123456789-+.eE");
+            const auto number = token.substr(0, length);
+            const auto digits = number.starts_with('-') ? number.substr(1) : number;
+            std::int64_t frame = 0;
+            const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), frame);
+            if (error == std::errc::result_out_of_range && end == number.data() + number.size() && !digits.starts_with('0')) {
+                // Only rewrite values: a colon after whitespace means this would quote a bare key.
+                const auto next = token.find_first_not_of(" \t\r\n", length);
+                if (next != std::string_view::npos && std::string_view{",]}"}.contains(token[next])) {
+                    const auto size = number.size();
+                    text.insert(i + size, 1, '"');
+                    text.insert(i, 1, '"');
+                    i += size + 1;
+                    continue;
+                }
+            }
+            i += number.size() - 1;
         }
     }
     return members;
@@ -99,10 +115,31 @@ static const char* asString(JsonNode* node) {
     return node && JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING ? json_node_get_string(node) : nullptr;
 }
 
-static Hyprheic::TWallpaperSelections parseSelections(JsonObject* object, std::size_t members, const fs::path& path) {
+static std::size_t checkParsedLiterals(JsonNode* node) {
+    if (JSON_NODE_HOLDS_OBJECT(node)) {
+        auto*          object = json_node_get_object(node);
+        std::size_t    count  = json_object_get_size(object);
+        JsonObjectIter iter{};
+        JsonNode*      value = nullptr;
+        json_object_iter_init(&iter, object);
+        while (json_object_iter_next(&iter, nullptr, &value))
+            count += checkParsedLiterals(value);
+        return count;
+    }
+    std::size_t count = 0;
+    if (JSON_NODE_HOLDS_ARRAY(node)) {
+        auto* array = json_node_get_array(node);
+        for (guint i = 0; i < json_array_get_length(array); ++i)
+            count += checkParsedLiterals(json_array_get_element(array, i));
+    } else if (JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_DOUBLE && !std::isfinite(json_node_get_double(node)))
+        // Keep out-of-range doubles invalid as frames without serializing infinity on a later save.
+        json_node_init_null(node);
+    return count;
+}
+
+static Hyprheic::TWallpaperSelections parseSelections(JsonObject* object, const fs::path& path) {
     using namespace Hyprheic;
     TWallpaperSelections selections;
-    auto                 parsedMembers = static_cast<std::size_t>(json_object_get_size(object));
 
     JsonObjectIter       iter{};
     const char*          output = nullptr;
@@ -118,12 +155,12 @@ static Hyprheic::TWallpaperSelections parseSelections(JsonObject* object, std::s
         const char*         wallpaper = asString(value);
         if (JSON_NODE_HOLDS_OBJECT(value)) {
             auto* entry = json_node_get_object(value);
-            parsedMembers += json_object_get_size(entry);
             wallpaper         = asString(json_object_get_member(entry, "path"));
             const auto* scale = json_object_get_member(entry, "scale");
-            const auto* frame = json_object_get_member(entry, "frame");
-            if (json_object_get_size(entry) != 1U + (scale != nullptr) + (frame != nullptr))
-                throw invalid("expected only path, scale and frame");
+            auto*       frame = json_object_get_member(entry, "frame");
+            auto*       progress = json_object_get_member(entry, "progress");
+            if (json_object_get_size(entry) != 1U + (scale != nullptr) + (frame != nullptr) + (progress != nullptr))
+                throw invalid("expected only path, scale, frame and progress");
             if (scale) {
                 const char* name = asString(json_object_get_member(entry, "scale"));
                 if (!name || (std::string_view{name} != "zoom" && std::string_view{name} != "letterbox"))
@@ -131,20 +168,24 @@ static Hyprheic::TWallpaperSelections parseSelections(JsonObject* object, std::s
                 if (std::string_view{name} == "letterbox")
                     setting.scale = EWallpaperScale::LETTERBOX;
             }
-            if (frame) {
-                auto* node = json_object_get_member(entry, "frame");
-                if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_INT64 || !std::in_range<std::size_t>(json_node_get_int(node)))
-                    throw invalid("frame must be a nonnegative integer in range");
-                setting.frame = static_cast<std::size_t>(json_node_get_int(node));
+            if (progress) {
+                const char* name = asString(progress);
+                const std::string_view mode = name ? name : "";
+                if (mode == "random")
+                    setting.progress = EWallpaperProgress::RANDOM;
+                else if (mode == "sequential")
+                    setting.progress = EWallpaperProgress::SEQUENTIAL;
+                else if (mode != "static")
+                    throw invalid("progress must be static, random or sequential");
             }
+            if (frame && JSON_NODE_HOLDS_VALUE(frame) && json_node_get_value_type(frame) == G_TYPE_INT64 && std::in_range<std::size_t>(json_node_get_int(frame)))
+                setting.frame = static_cast<std::size_t>(json_node_get_int(frame));
         }
         if (!wallpaper || wallpaper[0] != '/' || !isUtf8(wallpaper))
             throw invalid("expected an absolute UTF-8 path");
         setting.path = wallpaper;
         selections.emplace(output, std::move(setting));
     }
-    if (members != parsedMembers)
-        throw std::runtime_error("Invalid or duplicate selection field in " + path.string());
     return selections;
 }
 
@@ -179,7 +220,7 @@ static std::pair<CJsonNode, Hyprheic::TWallpaperSelections> readSelection(const 
     if (!isUtf8(contents))
         throw std::runtime_error("Expected UTF-8 JSON without NUL bytes in " + path.string());
 
-    const auto                                                   members = countMembers(contents, path);
+    const auto                                                   members = checkLiterals(contents, path);
 
     const std::unique_ptr<JsonParser, decltype(&g_object_unref)> parser{json_parser_new(), g_object_unref};
     json_parser_set_strict(parser.get(), true);
@@ -191,7 +232,9 @@ static std::pair<CJsonNode, Hyprheic::TWallpaperSelections> readSelection(const 
     CJsonNode root{json_parser_steal_root(parser.get()), json_node_unref};
     if (!root || !JSON_NODE_HOLDS_OBJECT(root.get()))
         throw std::runtime_error("Expected a JSON object in " + path.string());
-    auto selections = parseSelections(json_node_get_object(root.get()), members, path);
+    if (members != checkParsedLiterals(root.get()))
+        throw std::runtime_error("Invalid or duplicate selection field in " + path.string());
+    auto selections = parseSelections(json_node_get_object(root.get()), path);
     return {std::move(root), std::move(selections)};
 }
 
@@ -246,19 +289,13 @@ Hyprheic::TWallpaperSelections Hyprheic::readSelections(const fs::path& file) {
     return readSelection(file).second;
 }
 
-void Hyprheic::saveSelection(std::string_view output, std::string_view path) {
-    if (output.empty() || !isUtf8(output))
-        throw std::runtime_error("Expected a nonempty UTF-8 output name without NUL bytes");
-    if (!path.starts_with('/') || !isUtf8(path))
-        throw std::runtime_error("Expected an absolute UTF-8 wallpaper path without NUL bytes");
-
-    const auto selectionPath = selectionConfigPath();
+static CSelectionFd lockSelection(const fs::path& selectionPath) {
     const auto directory     = selectionPath.parent_path();
     const auto lockPath      = selectionPath.string() + ".lock";
     if (g_mkdir_with_parents(directory.c_str(), 0700) < 0)
         fileError("Create config directory", directory, errno);
     // Lock a separate inode, which remains stable across atomic renames.
-    const CSelectionFd lock{g_open(lockPath.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)};
+    CSelectionFd lock{g_open(lockPath.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)};
     if (lock.get() < 0)
         fileError("Open lock", lockPath, errno);
     requireRegularFile(lock.get(), lockPath);
@@ -266,7 +303,24 @@ void Hyprheic::saveSelection(std::string_view output, std::string_view path) {
         if (errno != EINTR)
             fileError("Acquire lock", lockPath, errno);
     }
+    return lock;
+}
 
+static void writeSelection(const fs::path& selectionPath, JsonNode* root) {
+    const std::unique_ptr<char, decltype(&g_free)> json{json_to_string(root, false), g_free};
+    if (!json)
+        throw std::runtime_error("Serialize " + selectionPath.string());
+    replaceSelection(selectionPath, json.get());
+}
+
+void Hyprheic::saveSelection(std::string_view output, std::string_view path) {
+    if (output.empty() || !isUtf8(output))
+        throw std::runtime_error("Expected a nonempty UTF-8 output name without NUL bytes");
+    if (!path.starts_with('/') || !isUtf8(path))
+        throw std::runtime_error("Expected an absolute UTF-8 wallpaper path without NUL bytes");
+
+    const auto selectionPath = selectionConfigPath();
+    const auto lock = lockSelection(selectionPath);
     const auto [root, selections] = readSelection(selectionPath);
     const auto previous           = selections.find(output);
     const bool letterbox          = previous != selections.end() && previous->second.scale == EWallpaperScale::LETTERBOX;
@@ -275,9 +329,23 @@ void Hyprheic::saveSelection(std::string_view output, std::string_view path) {
     json_object_set_string_member(entry, "path", std::string{path}.c_str());
     json_object_set_string_member(entry, "scale", letterbox ? "letterbox" : "zoom");
     json_object_set_int_member(entry, "frame", static_cast<gint64>(frame));
-    json_object_set_object_member(json_node_get_object(root.get()), std::string{output}.c_str(), entry);
-    const std::unique_ptr<char, decltype(&g_free)> json{json_to_string(root.get(), false), g_free};
-    if (!json)
-        throw std::runtime_error("Serialize " + selectionPath.string());
-    replaceSelection(selectionPath, json.get());
+    auto* outputs = json_node_get_object(root.get());
+    const auto name = std::string{output};
+    if (auto* old = json_object_get_member(outputs, name.c_str()); old && JSON_NODE_HOLDS_OBJECT(old)) {
+        if (auto* mode = json_object_get_member(json_node_get_object(old), "progress"))
+            json_object_set_member(entry, "progress", json_node_copy(mode));
+    }
+    json_object_set_object_member(outputs, name.c_str(), entry);
+    writeSelection(selectionPath, root.get());
+}
+
+void Hyprheic::advanceFrame(const fs::path& file, const std::string& output, const SWallpaperSelection& expected, std::size_t frame) {
+    const auto lock = lockSelection(file);
+    const auto [root, selections] = readSelection(file);
+    const auto current = selections.find(output);
+    if (current == selections.end() || current->second != expected || current->second.progress != EWallpaperProgress::SEQUENTIAL)
+        return;
+    auto* entry = json_object_get_object_member(json_node_get_object(root.get()), output.c_str());
+    json_object_set_int_member(entry, "frame", static_cast<gint64>(frame));
+    writeSelection(file, root.get());
 }

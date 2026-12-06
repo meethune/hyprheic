@@ -119,10 +119,10 @@ namespace Hyprheic {
     }
 
     std::expected<CDecodedImage, std::string> decodeHeicFrame(const std::filesystem::path& path, std::size_t frame) {
-        return CDecodedImage::decodeFrame(path, frame, 0);
+        return CDecodedImage::decodeFrame(path, [frame](std::size_t) { return frame; }, 0);
     }
 
-    std::expected<CDecodedImage, std::string> CDecodedImage::decodeFrame(const std::filesystem::path& path, std::size_t frame, std::uint64_t maxPixels) try {
+    std::expected<CDecodedImage, std::string> CDecodedImage::decodeFrame(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels) try {
         if (path.empty() || path.native().find('\0') != std::string::npos)
             return std::unexpected("Read HEIC: invalid path");
         if (const auto error = heif_init(nullptr); error.code != heif_error_Ok)
@@ -139,13 +139,16 @@ namespace Hyprheic {
         if (const auto error = heif_context_read_from_file(context.get(), path.c_str(), nullptr); error.code != heif_error_Ok)
             return failure("Read HEIC", error);
 
-        const auto   imageName  = frame == 0 ? "primary HEIC image" : "HEIC frame " + std::to_string(frame);
         const auto   imageCount = heif_context_get_number_of_top_level_images(context.get());
+        if (imageCount <= 0)
+            return std::unexpected("Find primary HEIC image: invalid image count");
+        const auto   frame     = selectFrame(static_cast<std::size_t>(imageCount));
+        const auto   imageName = frame == 0 ? "primary HEIC image" : "HEIC frame " + std::to_string(frame);
 
         heif_item_id selectedId = 0;
         heif_item_id primaryId  = 0;
         if (frame != 0) {
-            if (imageCount <= 0 || frame >= static_cast<std::size_t>(imageCount))
+            if (frame >= static_cast<std::size_t>(imageCount))
                 return std::unexpected("Find " + imageName + ": out of range (" + std::to_string(imageCount) + " top-level images)");
             if (const auto error = heif_context_get_primary_image_ID(context.get(), &primaryId); error.code != heif_error_Ok)
                 return failure("Find " + imageName + " (could not identify the primary item)", error);
@@ -185,8 +188,7 @@ namespace Hyprheic {
         info.primaryId     = primaryId;
         info.selectedId    = selectedId;
         info.imageCount    = imageCount;
-        if (info.imageCount <= 0)
-            return std::unexpected("Find primary HEIC image: invalid image count");
+
         if (const auto depth = heif_image_handle_get_luma_bits_per_pixel(handle.get()); depth > 0)
             info.sourceBitDepth = depth;
         info.sourceHasAlpha = heif_image_handle_has_alpha_channel(handle.get()) != 0;
@@ -264,10 +266,14 @@ namespace Hyprheic {
         return result;
     } catch (const std::bad_alloc&) { return std::unexpected("Decode HEIC: out of memory"); }
 
-    std::expected<SPackedRgba, std::string> decodeHeicWallpaper(const std::filesystem::path& path, std::size_t frame, std::uint64_t maxPixels) try {
+    std::expected<SPackedRgba, std::string> decodeHeicWallpaper(const std::filesystem::path& path, std::size_t frame, std::uint64_t maxPixels) {
+        return decodeHeicWallpaper(path, [frame](std::size_t) { return frame; }, maxPixels);
+    }
+
+    std::expected<SPackedRgba, std::string> decodeHeicWallpaper(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels) try {
         if (maxPixels == 0)
             return std::unexpected("Decode HEIC wallpaper: pixel budget must be positive");
-        auto image = CDecodedImage::decodeFrame(path, frame, std::min(maxPixels, WALLPAPER_MAX_PIXELS));
+        auto image = CDecodedImage::decodeFrame(path, selectFrame, std::min(maxPixels, WALLPAPER_MAX_PIXELS));
         if (!image)
             return std::unexpected(std::move(image.error()));
 

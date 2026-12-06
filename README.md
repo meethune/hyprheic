@@ -70,7 +70,7 @@ A successful inspection saves the absolute path in `$XDG_CONFIG_HOME/hypr/hyprhe
 }
 ```
 
-Edit `scale` (`zoom` or `letterbox`) and `frame` (a nonnegative still-image index starting at the primary image) in the file; the chooser does not expose these options. Omitted values and legacy path-only strings default to `zoom` and `0`. Selecting a new path retains the output's scale and resets its frame to `0`. Selecting the same path preserves both settings. Other outputs' choices are preserved. Cancellation or a failed save leaves the previous file unchanged. Before downgrading to a selector that only understands path strings, back up the current file and replace each settings object with its `path` value.
+Edit `scale` (`zoom` or `letterbox`), `frame`, and `progress` in the file; the chooser does not expose these options. Omitted values and legacy path-only strings default to `zoom`, frame `0`, and `static`. Selecting a new path retains the output's `scale` and `progress` and resets `frame` to `0`. Selecting the same path preserves its settings. Other outputs' choices are preserved. Cancellation or a failed save leaves the previous file unchanged. Before downgrading to a selector that only understands path strings, back up the current file and replace each settings object with its `path` value.
 
 ## Restore or reload wallpapers
 
@@ -83,9 +83,19 @@ hyprctl hyprheic status "$request_id"  # Use the entire token after "queued ".
 
 `reload` returns `queued <generation>:<sequence>`. Pass the entire token to `status`; it expires when the plugin unloads. `applied` means the plugin updated its texture and requested a repaint, not that a frame has already been presented. For a single-output request, the output name and exact applied path follow `applied` on separate lines. Other statuses include `pending`, `failed` (with a diagnostic), `superseded`, and `unknown`. For a custom output literally named `--`, run `hyprctl hyprheic 'reload --'` so `hyprctl` doesn't consume the name as an option separator.
 
-Wallpaper decoding limits each image to 33,554,432 pixels (128 MiB for the packed RGBA upload buffer, not a cap on total decoder memory). Failed replacements keep the last working wallpaper. An all-output reload restores the normal background for removed entries; unloading the plugin removes its drawing without changing the config or the existing wallpaper provider.
+`progress` controls frame selection on each load, not on each repaint:
 
-File reads and decoding run on a background thread during normal use. Unloading the plugin discards queued updates but waits for any active load to return, so unloading during a slow read or decode can briefly stall Hyprland (or delay shutdown). If a read is stuck, unload can wait until it returns. For a manual unload, let any pending reload finish first.
+- `static` uses the configured `frame`, falling back to `0` for a missing or invalid index. It does not update the config.
+- `random` picks a random frame without updating the config. It can pick the same frame twice.
+- `sequential` starts at `0` when no index is saved. After applying the frame, it saves the next index in `frame`, wrapping to `0` after the last frame. Failed or superseded loads do not advance it.
+
+Edit `selection.json` between loads. Wait for pending reloads or startup restoration to finish before saving a manual edit; a text editor does not take the lock shared by the plugin and picker, so a concurrent save may be overwritten.
+
+To check the loop, point a test output at `tests/fixtures/primary.heic` using an absolute path, set `"progress": "sequential"` and `"frame": 0`, then reload that output three times, waiting for `applied` each time. The image should be white, black, then white, with saved `frame` values `1`, `0`, then `1`.
+
+Wallpaper decoding limits each image to 33,554,432 pixels (128 MiB for the packed RGBA upload buffer, not a cap on total decoder memory). Failed replacements keep the last working wallpaper. An all-output reload restores the normal background for removed entries; unloading the plugin removes its drawing without reconfiguring the existing wallpaper provider.
+
+File I/O and decoding run on a background thread during normal use. Unloading discards unapplied updates but waits for an active load or a config write for an already applied frame. A slow or stuck operation can delay Hyprland during unload or shutdown. For a manual unload, let any pending reload finish first.
 
 Hyprland's `render:xp_mode` skips the wallpaper pass on normal workspaces. Leave it disabled to see the wallpaper there; `applied` can still be reported when the texture was accepted but that pass is skipped. An output mirroring another display shares the source's wallpaper; when it becomes independent again, the plugin reads its saved entry afresh.
 
