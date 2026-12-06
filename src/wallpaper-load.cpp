@@ -20,6 +20,23 @@
 
 using namespace Hyprheic;
 
+std::optional<std::string> Hyprheic::wallpaperFailureToast(const SWallpaperDiagnostic& diagnostic, std::uint64_t& lastConfigToast) {
+    switch (diagnostic.kind) {
+        case eWallpaperDiagnostic::CONFIG:
+            // The worker processes the remaining outputs of a request before starting a newer one.
+            if (diagnostic.request == lastConfigToast)
+                return {};
+            lastConfigToast = diagnostic.request;
+            return "hyprheic: Could not read selection.json. Backgrounds unchanged.";
+        case eWallpaperDiagnostic::LOAD: return "hyprheic: " + diagnostic.output + ": Could not read or decode wallpaper. Background unchanged.";
+        case eWallpaperDiagnostic::APPLY: return "hyprheic: " + diagnostic.output + ": Could not render wallpaper. Background unchanged.";
+        case eWallpaperDiagnostic::SAVE: return "hyprheic: " + diagnostic.output + ": Wallpaper applied, but could not save the next frame.";
+        case eWallpaperDiagnostic::DISCONNECTED:
+        case eWallpaperDiagnostic::UNCONFIGURED: return {};
+    }
+    return {};
+}
+
 static std::size_t randomIndex(std::size_t count) {
     std::random_device source;
     return std::uniform_int_distribution<std::size_t>{0, count - 1}(source);
@@ -182,7 +199,7 @@ std::string CWallpaperLoader::status(TId id) const {
     return request.all ? "applied" : "applied\n" + request.output + '\n' + request.path;
 }
 
-std::string CWallpaperLoader::dispatchReady(const TApply& apply) {
+std::optional<SWallpaperDiagnostic> CWallpaperLoader::dispatchReady(const TApply& apply) {
     std::uint64_t counter  = 0;
     ssize_t       readSize = 0;
     do {
@@ -200,7 +217,9 @@ std::string CWallpaperLoader::dispatchReady(const TApply& apply) {
     if (saved) {
         m_ready.notify_one();
         complete(saved->job.id, saved->job.output, {}, std::move(saved->path));
-        return std::move(saved->diagnostic);
+        if (!saved->diagnostic.empty())
+            return SWallpaperDiagnostic{eWallpaperDiagnostic::SAVE, saved->job.id, std::move(saved->job.output), std::move(saved->diagnostic)};
+        return {};
     }
     if (!result)
         return {};
@@ -218,12 +237,12 @@ std::string CWallpaperLoader::dispatchReady(const TApply& apply) {
         return {};
 
     if (!result->loaded) {
-        auto error = std::move(result->loaded.error());
-        complete(id, output, error);
-        return error;
+        auto diagnostic = std::move(result->loaded.error());
+        complete(id, output, diagnostic.detail);
+        return diagnostic;
     }
     auto& image = *result->loaded;
-    auto  error = apply(output, image);
+    auto [error, disconnected] = apply(output, image);
     if (image && error.empty() && image->followingFrame) {
         m_latest.erase(latest); // A new request cannot supersede a frame already applied.
         const std::scoped_lock lock{m_mutex};
@@ -231,7 +250,9 @@ std::string CWallpaperLoader::dispatchReady(const TApply& apply) {
         return {};
     }
     complete(id, output, error, image && error.empty() ? std::move(image->setting.path) : std::string{});
-    return error;
+    if (!error.empty())
+        return SWallpaperDiagnostic{disconnected ? eWallpaperDiagnostic::DISCONNECTED : eWallpaperDiagnostic::APPLY, id, output, std::move(error)};
+    return {};
 }
 
 void CWallpaperLoader::run(std::stop_token stop) {
@@ -278,15 +299,15 @@ void CWallpaperLoader::run(std::stop_token stop) {
                 } catch (const std::exception& e) { config = std::unexpected(e.what()); }
             }
             if (!config)
-                loaded = std::unexpected(config.error());
+                loaded = std::unexpected(SWallpaperDiagnostic{eWallpaperDiagnostic::CONFIG, job.id, {}, config.error()});
             else if (const auto entry = config->find(job.output); entry != config->end()) {
                 if (auto image = decodeWallpaper(entry->second, m_randomFrame); image)
                     loaded = std::move(*image);
                 else
-                    loaded = std::unexpected(job.output + ": " + image.error());
+                    loaded = std::unexpected(SWallpaperDiagnostic{eWallpaperDiagnostic::LOAD, job.id, job.output, job.output + ": " + image.error()});
             } else if (!job.removeIfMissing)
-                loaded = std::unexpected("no saved wallpaper for " + job.output);
-        } catch (const std::exception& e) { loaded = std::unexpected(e.what()); }
+                loaded = std::unexpected(SWallpaperDiagnostic{eWallpaperDiagnostic::UNCONFIGURED, job.id, job.output, "no saved wallpaper for " + job.output});
+        } catch (const std::exception& e) { loaded = std::unexpected(SWallpaperDiagnostic{eWallpaperDiagnostic::LOAD, job.id, job.output, e.what()}); }
 
         if (stop.stop_requested())
             return;

@@ -108,6 +108,8 @@ To check the loop, point a test output at `tests/fixtures/primary.heic` using an
 
 Wallpaper decoding limits each image to 33,554,432 pixels (128 MiB for the packed RGBA upload buffer, not a cap on total decoder memory). Failed replacements keep the last working wallpaper. An all-output reload restores the normal background for removed entries; unloading the plugin removes its drawing without reconfiguring the existing wallpaper provider.
 
+At startup and on reload, a native Hyprland toast reports unreadable or invalid settings, a wallpaper load or render failure, or a failure to save the next sequential frame after applying the wallpaper. A shared settings failure shows one toast per reload; output-specific failures name the output. For details, run `hyprctl rollinglog -f` and look for `hyprheic:`. A cursor-save warning does not undo the wallpaper or change the request's `applied` status.
+
 File I/O and decoding run on a background thread during normal use. Unloading discards unapplied updates but waits for an active load or a config write for an already applied frame. A slow or stuck operation can delay Hyprland during unload or shutdown. For a manual unload, let any pending reload finish first.
 
 Hyprland's `render:xp_mode` skips the wallpaper pass on normal workspaces. Leave it disabled to see the wallpaper there; `applied` can still be reported when the texture was accepted but that pass is skipped. An output mirroring another display shares the source's wallpaper; when it becomes independent again, the plugin reads its saved entry afresh.

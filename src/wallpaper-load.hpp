@@ -23,12 +23,35 @@ namespace Hyprheic {
         std::optional<std::size_t> followingFrame;
     };
 
+    enum class eWallpaperDiagnostic : std::uint8_t {
+        CONFIG,
+        LOAD,
+        APPLY,
+        SAVE,
+        DISCONNECTED,
+        UNCONFIGURED,
+    };
+
+    struct SWallpaperDiagnostic {
+        eWallpaperDiagnostic kind;
+        std::uint64_t        request = 0;
+        std::string          output;
+        std::string          detail;
+    };
+
+    struct SWallpaperApplyResult {
+        std::string error;
+        bool        disconnected = false;
+    };
+
+    std::optional<std::string> wallpaperFailureToast(const SWallpaperDiagnostic& diagnostic, std::uint64_t& lastConfigToast);
+
     // The public API belongs to the compositor thread. The worker owns no compositor objects.
     class CWallpaperLoader {
       public:
         using TConfigPath = std::function<std::filesystem::path()>;
         using TRandomFrame = std::function<std::size_t(std::size_t)>;
-        using TApply      = std::function<std::string(const std::string&, std::optional<SDecodedWallpaper>&)>;
+        using TApply       = std::function<SWallpaperApplyResult(const std::string&, std::optional<SDecodedWallpaper>&)>;
 
         explicit CWallpaperLoader(TConfigPath configPath = selectionConfigPath, TRandomFrame randomFrame = {});
         ~CWallpaperLoader();
@@ -37,13 +60,13 @@ namespace Hyprheic {
         std::string command(std::string_view request, const std::vector<std::string>& connectedOutputs);
         void        restore(const std::vector<std::string>& outputs);
         void        removeOutput(const std::string& output);
-        // Call only on the owning thread. The callback returns empty after swapping and damaging,
+        // Call only on the owning thread. The callback returns success after swapping and damaging,
         // or a diagnostic without changing the current background. An empty image requests removal.
-        std::string dispatchReady(const TApply& apply);
+        std::optional<SWallpaperDiagnostic> dispatchReady(const TApply& apply);
 
       private:
         using TId     = std::uint64_t;
-        using TLoaded = std::expected<std::optional<SDecodedWallpaper>, std::string>;
+        using TLoaded = std::expected<std::optional<SDecodedWallpaper>, SWallpaperDiagnostic>;
 
         struct SJob {
             TId         id = 0;

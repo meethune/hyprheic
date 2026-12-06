@@ -154,15 +154,38 @@ namespace {
         static int onReady(int, std::uint32_t, void* data) {
             auto&      self  = *static_cast<CWallpaperPlugin*>(data);
             const auto error = self.m_loader.dispatchReady([&self](const auto& output, auto& image) { return self.apply(output, image); });
-            if (!error.empty())
-                LOG(Log::WARN, "hyprheic: {}", error);
+            if (error)
+                self.report(*error);
             return 0;
         }
 
-        std::string apply(const std::string& output, std::optional<SDecodedWallpaper>& image) {
+        void report(const SWallpaperDiagnostic& diagnostic) {
+            if (diagnostic.kind == eWallpaperDiagnostic::SAVE)
+                LOG(Log::WARN, "hyprheic: {}: {}", diagnostic.output, diagnostic.detail);
+            else
+                LOG(Log::WARN, "hyprheic: {}", diagnostic.detail);
+
+            // Hyprland's overlay itself needs the renderer to display a notification.
+            if (!g_pHyprRenderer || g_pCompositor->m_isShuttingDown)
+                return;
+            const auto message = wallpaperFailureToast(diagnostic, m_lastConfigToast);
+            if (!message)
+                return;
+            constexpr std::uint64_t TOAST_MS = 6500;
+            if (!HyprlandAPI::addNotificationV2(m_handle,
+                                                {
+                                                    {"text", *message},
+                                                    {"time", TOAST_MS},
+                                                    {"color", CHyprColor{0}},
+                                                    {"icon", diagnostic.kind == eWallpaperDiagnostic::SAVE ? ICON_WARNING : ICON_ERROR},
+                                                }))
+                LOG(Log::WARN, "hyprheic: could not display notification");
+        }
+
+        SWallpaperApplyResult apply(const std::string& output, std::optional<SDecodedWallpaper>& image) {
             const auto monitor = findOutput(output);
             if (!monitor || !g_pHyprRenderer)
-                return "output is no longer available: " + output;
+                return {"output is no longer available: " + output, !monitor};
             if (!image) {
                 if (m_wallpapers.erase(output))
                     damageOutput(monitor);
@@ -170,7 +193,7 @@ namespace {
             }
             auto texture = upload(*image);
             if (!texture)
-                return output + ": " + texture.error();
+                return {output + ": " + texture.error()};
             m_wallpapers.insert_or_assign(output, SCachedWallpaper{std::move(*texture), image->setting.scale});
             damageOutput(monitor);
             return {};
@@ -208,6 +231,7 @@ namespace {
         HANDLE                                                                                                      m_handle;
         std::map<std::string, SCachedWallpaper>                                                                     m_wallpapers;
         CWallpaperLoader                                                                                            m_loader;
+        std::uint64_t                                                                                               m_lastConfigToast = 0;
         std::unique_ptr<wl_event_source, decltype([](wl_event_source* source) { wl_event_source_remove(source); })> m_source;
         CHyprSignalListener                                                                                         m_render, m_added, m_removed, m_layout;
         TWallpaperOutputs                                                                                           m_activeOutputs;

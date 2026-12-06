@@ -93,6 +93,7 @@ if(BUILD_TESTING)
     "LINKER:--export-dynamic-symbol=__hyprland_api_get_hash"
     "LINKER:--export-dynamic-symbol=registerHyprCtlCommand"
     "LINKER:--export-dynamic-symbol=unregisterHyprCtlCommand"
+    "LINKER:--export-dynamic-symbol=addNotificationV2"
     "LINKER:--export-dynamic-symbol=_ZN3Log7CLoggerC[12]Ev"
     "LINKER:--export-dynamic-symbol=_ZN3Log7CLogger3log*"
     "LINKER:--export-dynamic-symbol=_ZN10CHyprColorC[12]E*"
@@ -122,7 +123,7 @@ if(BUILD_TESTING)
   add_executable(plugin-wallpaper-load-test tests/plugin-wallpaper-load.cpp src/wallpaper-load.cpp)
   set_target_properties(plugin-wallpaper-load-test PROPERTIES CXX_EXTENSIONS OFF)
   target_link_libraries(plugin-wallpaper-load-test PRIVATE heic-decoder wallpaper-config PkgConfig::HYPRUTILS)
-  foreach(mode IN ITEMS publication startup failure supersession unload fifo request-identity static random sequential sequential-retention)
+  foreach(mode IN ITEMS publication startup failure save-failure disconnect runtime-toasts supersession unload fifo request-identity static random sequential sequential-retention)
     add_test(NAME plugin-wallpaper-${mode} COMMAND plugin-wallpaper-load-test "${mode}" "${fixtures}/primary.heic")
     set_tests_properties(plugin-wallpaper-${mode} PROPERTIES TIMEOUT 15)
   endforeach()

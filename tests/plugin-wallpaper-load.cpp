@@ -74,6 +74,9 @@ static void expectFrame(const std::optional<Hyprheic::SDecodedWallpaper>& image,
     require(image && !image->rgba.empty() && image->rgba.front() == (frame == 0 ? 255 : 0), "Wrong frame pixels");
 }
 
+using Hyprheic::eWallpaperDiagnostic;
+using Hyprheic::SWallpaperApplyResult;
+
 static void staticFrames(const SFiles& files) {
     Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
     for (const auto& [fields, frame] : {
@@ -85,11 +88,11 @@ static void staticFrames(const SFiles& files) {
         files.write("{\"DP-1\":" + files.entry(fields) + '}');
         const auto status = queue(loader, "hyprheic reload DP-1");
         waitReady(loader);
-        const auto error = loader.dispatchReady([frame](const auto&, const auto& image) -> std::string {
+        const auto error = loader.dispatchReady([frame](const auto&, const auto& image) -> SWallpaperApplyResult {
             expectFrame(image, frame);
             return {};
         });
-        require(error.empty(), "Static load failed: " + error);
+        require(!error, "Static load failed");
         require(loader.command(status, {}).starts_with("applied\n"), "Static frame was not applied");
     }
 }
@@ -105,11 +108,11 @@ static void randomFrames(const SFiles& files) {
     for (std::size_t frame : {0U, 1U}) {
         const auto status = queue(loader, "hyprheic reload DP-1");
         waitReady(loader);
-        const auto error = loader.dispatchReady([frame](const auto&, const auto& image) -> std::string {
+        const auto error = loader.dispatchReady([frame](const auto&, const auto& image) -> SWallpaperApplyResult {
             expectFrame(image, frame);
             return {};
         });
-        require(error.empty() && loader.command(status, {}).starts_with("applied\n"), "Random frame was not applied");
+        require(!error && loader.command(status, {}).starts_with("applied\n"), "Random frame was not applied");
         require(Hyprheic::readSelections(files.settings()).at("DP-1").frame == 1, "Random load changed the saved frame");
     }
 }
@@ -120,17 +123,17 @@ static void sequentialFrames(const SFiles& files) {
     const auto load = [&](auto& loader, std::size_t frame) {
         const auto status = queue(loader, "hyprheic reload DP-1");
         waitReady(loader);
-        auto error = loader.dispatchReady([&](const auto&, const auto& image) -> std::string {
+        auto error = loader.dispatchReady([&](const auto&, const auto& image) -> SWallpaperApplyResult {
             expectFrame(image, frame);
             ++shown;
             return {};
         });
-        require(error.empty(), error);
+        require(!error, "Sequential frame failed to apply");
         if (loader.command(status, {}) == "pending") {
             waitReady(loader);
-            error = loader.dispatchReady([](const auto&, const auto&) -> std::string { throw std::runtime_error("Frame applied twice"); });
+            error = loader.dispatchReady([](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("Frame applied twice"); });
         }
-        require(error.empty() && loader.command(status, {}).starts_with("applied\n"), "Sequential load did not complete");
+        require(!error && loader.command(status, {}).starts_with("applied\n"), "Sequential load did not complete");
         const auto settings = Hyprheic::readSelections(files.settings());
         require(settings.at("DP-1").frame == 1 - frame, "Sequential load did not save the next frame");
         require(settings.at("DP-2").frame == 1, "Sequential load changed another output");
@@ -153,12 +156,13 @@ static void sequentialRetention(const SFiles& files) {
     const auto old = queue(loader, "hyprheic reload DP-1");
     waitReady(loader);
     const auto latest = queue(loader, "hyprheic reload DP-1");
-    loader.dispatchReady([](const auto&, const auto&) -> std::string { throw std::runtime_error("Superseded frame was applied"); });
+    const auto stale  = loader.dispatchReady([](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("Superseded frame was applied"); });
+    require(!stale, "Superseded frame reported a diagnostic");
     require(loader.command(old, {}) == "superseded", "Old request not superseded");
     waitReady(loader);
-    loader.dispatchReady([](const auto&, const auto& image) -> std::string {
+    loader.dispatchReady([](const auto&, const auto& image) -> SWallpaperApplyResult {
         expectFrame(image, 0);
-        return "test upload failed";
+        return {"test upload failed"};
     });
     require(loader.command(latest, {}).starts_with("failed "), "Upload failure not reported");
     require(Hyprheic::readSelections(files.settings()).at("DP-1").frame == 0, "Failed or superseded load advanced frame");
@@ -166,10 +170,10 @@ static void sequentialRetention(const SFiles& files) {
     const auto changed = queue(loader, "hyprheic reload DP-1");
     waitReady(loader);
     files.write(edited);
-    loader.dispatchReady([](const auto&, const auto&) -> std::string { return {}; });
+    loader.dispatchReady([](const auto&, const auto&) -> SWallpaperApplyResult { return {}; });
     if (loader.command(changed, {}) == "pending") {
         waitReady(loader);
-        loader.dispatchReady([](const auto&, const auto&) -> std::string { throw std::runtime_error("Frame applied twice"); });
+        loader.dispatchReady([](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("Frame applied twice"); });
     }
     const auto setting = Hyprheic::readSelections(files.settings()).at("DP-1");
     require(setting.frame == 0 && setting.progress == Hyprheic::eWallpaperProgress::STATIC, "A sequential load overwrote an edited selection");
@@ -183,7 +187,7 @@ static void exactPathAfterPublication(const SFiles& files) {
         waitReady(loader);
         require(loader.command(status, {}) == "pending", "decoded pixels settled status before publication");
         bool applied = false;
-        loader.dispatchReady([&](const auto& output, const auto& image) -> std::string {
+        loader.dispatchReady([&](const auto& output, const auto& image) -> SWallpaperApplyResult {
             require(loader.command(status, {}) == "pending", "status settled before the compositor callback finished");
             require(output == target && image && image->setting.scale == Hyprheic::eWallpaperScale::LETTERBOX, "wrong output or scale");
             require(image->setting.frame == 1 && image->width == 64 && image->height == 64 && image->rgba.size() == 64 * image->stride, "worker did not decode the secondary item");
@@ -196,7 +200,7 @@ static void exactPathAfterPublication(const SFiles& files) {
 
 static void rejectStatusFromPreviousLoader(const SFiles& files) {
     files.write("{\"DP-1\":" + files.entry() + "}");
-    const auto  apply = [](const auto&, const auto&) -> std::string { return {}; };
+    const auto  apply = [](const auto&, const auto&) -> SWallpaperApplyResult { return {}; };
     std::string stale;
     {
         Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
@@ -225,7 +229,7 @@ static void restoreConnectedOutputs(const SFiles& files) {
     std::vector<std::string> displayed;
     for (int i = 0; i < 3; ++i) {
         waitReady(loader);
-        loader.dispatchReady([&](const auto& output, const auto& image) -> std::string {
+        loader.dispatchReady([&](const auto& output, const auto& image) -> SWallpaperApplyResult {
             if (image)
                 displayed.push_back(output);
             return {};
@@ -238,43 +242,137 @@ static void reloadFailuresRetain(const SFiles& files) {
     files.write("{\"DP-1\":" + files.entry() + "}");
     Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
     std::string                displayed;
-    const auto                 apply = [&](const auto&, const auto& image) -> std::string {
+    std::uint64_t              lastConfigToast = 0;
+    const auto                 apply           = [&](const auto&, const auto& image) -> SWallpaperApplyResult {
         if (!displayed.empty())
-            return "simulated GPU upload failure";
+            return {"simulated GPU upload failure"};
         displayed = image ? image->setting.path : "normal background";
         return {};
     };
     const auto initial = queue(loader, "hyprheic reload DP-1");
     waitReady(loader);
-    loader.dispatchReady(apply);
-    require(loader.command(initial, {}).starts_with("applied\n"), "could not show initial selection");
+    require(!loader.dispatchReady(apply) && loader.command(initial, {}).starts_with("applied\n"), "could not show initial selection");
 
     const auto failedUpload = queue(loader, "hyprheic reload DP-1");
     waitReady(loader);
-    loader.dispatchReady(apply);
+    const auto upload = loader.dispatchReady(apply);
+    require(upload && upload->kind == eWallpaperDiagnostic::APPLY && upload->output == "DP-1", "Upload failure was not classified");
+    require(upload && Hyprheic::wallpaperFailureToast(*upload, lastConfigToast) == "hyprheic: DP-1: Could not render wallpaper. Background unchanged.",
+            "Wrong upload failure toast");
     require(loader.command(failedUpload, {}) == "failed simulated GPU upload failure", "upload diagnostic was lost");
 
     files.write(R"({"DP-1":{"path":"/missing-hyprheic.heic","scale":"zoom"}})");
-    const auto failOnPublish = [](const auto&, const auto&) -> std::string { throw std::runtime_error("invalid selection was published"); };
+    const auto failOnPublish = [](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("invalid selection was published"); };
     const auto failedDecode  = queue(loader, "hyprheic reload DP-1");
     waitReady(loader);
-    loader.dispatchReady(failOnPublish);
+    const auto missing = loader.dispatchReady(failOnPublish);
+    require(missing && missing->kind == eWallpaperDiagnostic::LOAD && missing->output == "DP-1", "Missing wallpaper failure was not classified");
     require(loader.command(failedDecode, {}).starts_with("failed DP-1: Open HEIC:"), "read failure diagnostic was lost");
 
-    files.write(R"({"DP-1":{"path":"/missing-hyprheic.heic","scale":"invalid"}})");
+    const auto badImage = files.directory / "broken.heic";
+    std::ofstream{badImage} << "not a HEIC";
+    files.write(R"({"DP-1":")" + badImage.string() + R"("})");
+    const auto unreadableFrame = queue(loader, "hyprheic reload DP-1");
+    waitReady(loader);
+    const auto broken = loader.dispatchReady(failOnPublish);
+    require(broken && broken->kind == eWallpaperDiagnostic::LOAD && broken->output == "DP-1" && broken->detail.contains("Read HEIC"), "Decode failure was not classified");
+    require(broken && Hyprheic::wallpaperFailureToast(*broken, lastConfigToast) == "hyprheic: DP-1: Could not read or decode wallpaper. Background unchanged.",
+            "Wrong decode failure toast");
+    require(loader.command(unreadableFrame, {}).starts_with("failed DP-1: Read HEIC"), "Decode failure status was lost");
+
+    files.write("{");
     const auto failedConfig = queue(loader, "hyprheic reload");
     for (int i = 0; i < 2; ++i) {
         waitReady(loader);
-        loader.dispatchReady(failOnPublish);
+        const auto diagnostic = loader.dispatchReady(failOnPublish);
+        require(diagnostic && diagnostic->kind == eWallpaperDiagnostic::CONFIG && diagnostic->output.empty(), "Shared config failure was not classified");
     }
     require(loader.command(failedConfig, {}).starts_with("failed ") && displayed == files.wallpaper().string(), "invalid all-output config removed wallpaper");
+}
+
+static void saveFailureAfterApply(const SFiles& files) {
+    files.write("{\"DP-1\":" + files.entry(R"(,"progress":"sequential","frame":0)") + '}');
+    require(std::filesystem::create_directory(files.settings().string() + ".lock"), "could not set up config write failure");
+    Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
+    const auto                 request = queue(loader, "hyprheic reload DP-1");
+    waitReady(loader);
+    const auto applied = loader.dispatchReady([](const auto&, const auto& image) -> SWallpaperApplyResult {
+        expectFrame(image, 0);
+        return {};
+    });
+    require(!applied, "Unexpected diagnostic before saving");
+    waitReady(loader);
+    const auto saved = loader.dispatchReady([](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("Frame applied twice"); });
+    require(saved && saved->kind == eWallpaperDiagnostic::SAVE && saved->output == "DP-1" && saved->detail.contains("could not save the next frame"),
+            "Cursor save failure was not classified");
+    std::uint64_t lastConfigToast = 0;
+    require(saved && Hyprheic::wallpaperFailureToast(*saved, lastConfigToast) == "hyprheic: DP-1: Wallpaper applied, but could not save the next frame.",
+            "Wrong cursor save warning");
+    require(loader.command(request, {}) == "applied\nDP-1\n" + files.wallpaper().string(), "Cursor save failure changed application status");
+    require(Hyprheic::readSelections(files.settings()).at("DP-1").frame == 0, "Failed save advanced cursor");
+}
+
+static void disconnectDiagnostic(const SFiles& files) {
+    files.write("{\"DP-1\":" + files.entry() + '}');
+    Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
+    const auto                 request = queue(loader, "hyprheic reload DP-1");
+    waitReady(loader);
+    const auto disconnected = loader.dispatchReady([](const auto&, const auto&) -> SWallpaperApplyResult { return {"output is no longer available: DP-1", true}; });
+    require(disconnected && disconnected->kind == eWallpaperDiagnostic::DISCONNECTED, "Output loss was classified as an actionable apply failure");
+    std::uint64_t lastConfigToast = 0;
+    require(disconnected && !Hyprheic::wallpaperFailureToast(*disconnected, lastConfigToast), "Normal output loss requested a toast");
+    require(loader.command(request, {}) == "failed output is no longer available: DP-1", "Output loss status was changed");
+
+    const auto removed = queue(loader, "hyprheic reload DP-1");
+    waitReady(loader);
+    loader.removeOutput("DP-1");
+    require(!loader.dispatchReady([](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("Disconnected frame was applied"); }),
+            "Discarded output reported a diagnostic");
+    require(loader.command(removed, {}) == "failed output disconnected before application", "Disconnected output status was changed");
+}
+
+static void runtimeToasts(const SFiles& files) {
+    files.write("{");
+    Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
+    std::uint64_t              lastConfigToast = 0;
+    const auto                 apply           = [](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("Malformed config was applied"); };
+
+    for (int reload = 0; reload < 2; ++reload) {
+        const auto request = queue(loader, "hyprheic reload");
+        waitReady(loader);
+        const auto first = loader.dispatchReady(apply);
+        require(first && Hyprheic::wallpaperFailureToast(*first, lastConfigToast) == "hyprheic: Could not read selection.json. Backgrounds unchanged.",
+                "Shared config toast missing or incorrect");
+        waitReady(loader);
+        const auto second = loader.dispatchReady(apply);
+        require(second && !Hyprheic::wallpaperFailureToast(*second, lastConfigToast), "Duplicate shared config toast");
+        require(loader.command(request, {}).starts_with("failed "), "Config failure status was lost");
+    }
+
+    const auto stale = queue(loader, "hyprheic reload DP-1");
+    waitReady(loader);
+    files.write("{\"DP-1\":" + files.entry() + '}');
+    const auto current = queue(loader, "hyprheic reload DP-1");
+    require(!loader.dispatchReady(apply) && loader.command(stale, {}) == "superseded", "Superseded config failure could request a toast");
+    waitReady(loader);
+    const auto success = loader.dispatchReady([](const auto&, const auto& image) -> SWallpaperApplyResult {
+        expectFrame(image, 1);
+        return {};
+    });
+    require(!success && loader.command(current, {}).starts_with("applied\n"), "Successful reload produced a diagnostic");
+
+    const auto missing = queue(loader, "hyprheic reload DP-2");
+    waitReady(loader);
+    const auto unconfigured = loader.dispatchReady(apply);
+    require(unconfigured && !Hyprheic::wallpaperFailureToast(*unconfigured, lastConfigToast), "Unconfigured output requested a toast");
+    require(loader.command(missing, {}) == "failed no saved wallpaper for DP-2", "Unconfigured output status was changed");
 }
 
 static void supersedeAndRemove(const SFiles& files) {
     files.write("{\"DP-1\":" + files.entry() + ",\"DP-2\":" + files.entry() + "}");
     Hyprheic::CWallpaperLoader         loader{[&] { return files.settings(); }};
     std::map<std::string, std::string> displayed;
-    const auto                         apply = [&](const auto& output, const auto& image) -> std::string {
+    const auto                         apply = [&](const auto& output, const auto& image) -> SWallpaperApplyResult {
         if (image)
             displayed[output] = image->setting.path;
         else
@@ -330,7 +428,7 @@ static void rejectFifo(const SFiles& files) {
     Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
     const auto                 request = queue(loader, "hyprheic reload DP-1");
     waitReady(loader);
-    loader.dispatchReady([](const auto&, const auto&) -> std::string { throw std::runtime_error("FIFO was published"); });
+    loader.dispatchReady([](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("FIFO was published"); });
     require(loader.command(request, {}).contains("expected a regular file"), "non-regular input was not rejected");
 }
 
@@ -354,6 +452,12 @@ int main(int argc, char** argv) try {
         sequentialRetention(files);
     else if (mode == "failure")
         reloadFailuresRetain(files);
+    else if (mode == "save-failure")
+        saveFailureAfterApply(files);
+    else if (mode == "disconnect")
+        disconnectDiagnostic(files);
+    else if (mode == "runtime-toasts")
+        runtimeToasts(files);
     else if (mode == "supersession")
         supersedeAndRemove(files);
     else if (mode == "unload")

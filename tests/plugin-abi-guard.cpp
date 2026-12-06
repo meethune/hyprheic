@@ -28,6 +28,10 @@ CHyprColor::CHyprColor() : CHyprColor(0.F, 0.F, 0.F, 0.F) {
     ;
 }
 
+CHyprColor::CHyprColor(std::uint64_t) : CHyprColor() {
+    ;
+}
+
 const NColorManagement::SPCPRimaries& NColorManagement::getPrimaries(ePrimaries) {
     static const SPCPRimaries empty{};
     return empty;
@@ -61,6 +65,10 @@ APICALL bool HyprlandAPI::unregisterHyprCtlCommand(HANDLE, SP<IPC::Socket1::SCom
     return true;
 }
 
+APICALL bool HyprlandAPI::addNotificationV2(HANDLE, const std::unordered_map<std::string, std::any>&) {
+    std::abort();
+}
+
 IPC::Socket1::SResponse::SResponse(std::string response, eReplyMode mode) : result(std::move(response)), mode(mode) {
     ;
 }
@@ -77,6 +85,9 @@ UP<State::CMonitorStateTracker>& State::monitorState() {
 
 // Resolve the real module's renderer imports eagerly, but never pretend to render in the ABI test.
 void Log::CLogger::log(Hyprutils::CLI::eLogLevel, const std::string_view&) {
+    std::abort();
+}
+void Log::CLogger::log(Hyprutils::CLI::eLogLevel, const std::string_view, const std::string_view) {
     std::abort();
 }
 bool Monitor::CMonitor::isMirror() {
