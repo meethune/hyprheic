@@ -1,4 +1,5 @@
 #include <filesystem>
+#include <fstream>
 #include <gio/gio.h>
 #include <iostream>
 #include <stdexcept>
@@ -24,6 +25,12 @@ static void openFile(GDBusConnection* connection, const char* sender, const char
 
 int main(int argc, char** argv) {
     if (fs::path(argv[0]).filename() == "hyprctl") {
+        if (argc != 5 || std::string_view(argv[1]) != "-i" || std::string_view(argv[2]) != "test_1_1" || std::string_view(argv[3]) != "-j" ||
+            std::string_view(argv[4]) != "monitors") {
+            if (const auto* unexpected = g_getenv("HYPRHEIC_TEST_UNEXPECTED_COMMAND"))
+                std::ofstream(unexpected) << "unexpected hyprctl call\n";
+            return 2;
+        }
         std::cout << R"([{"name":"Virtual-1","focused":true}])";
         return 0;
     }
@@ -67,6 +74,8 @@ int main(int argc, char** argv) {
         g_subprocess_launcher_setenv(launcher, "WAYLAND_DISPLAY", "nonexistent-test-display", TRUE);
         g_subprocess_launcher_setenv(launcher, "XDG_CONFIG_HOME", directory, TRUE);
         g_subprocess_launcher_setenv(launcher, "HYPRLAND_INSTANCE_SIGNATURE", "test_1_1", TRUE);
+        const auto unexpectedCommand = cleanup.path / "unexpected-command";
+        g_subprocess_launcher_setenv(launcher, "HYPRHEIC_TEST_UNEXPECTED_COMMAND", unexpectedCommand.c_str(), TRUE);
         g_autoptr(GSubprocess) child = g_subprocess_launcher_spawn(launcher, nullptr, argv[1], nullptr);
         require(child, "Could not launch selector");
 
@@ -94,6 +103,7 @@ int main(int argc, char** argv) {
         require(diagnostic.contains("Could not save the selection for Virtual-1: The result window cannot be displayed."), "Selector did not reach the save guard");
         require(g_subprocess_get_if_exited(child) && g_subprocess_get_exit_status(child) == 1, "Expected the selector to report failure");
         require(!fs::exists(cleanup.path / "hypr/hyprheic/selection.json"), "Selector saved a selection before discovering that the display was unavailable");
+        require(!fs::exists(unexpectedCommand), "Selector requested application even though the display guard prevented the save");
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

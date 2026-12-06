@@ -1,0 +1,17 @@
+{
+  global:
+    pluginAPIVersion;
+    pluginInit;
+    pluginExit;
+    # Hyprland owns these SDK inline globals and their initialization guards.
+    g_pCompositor;
+    g_pHyprRenderer;
+    _ZN6Render2GL13g_pHyprOpenGLE;
+    _ZN3Log6loggerE;
+    _ZGV13g_pCompositor;
+    _ZGV15g_pHyprRenderer;
+    _ZGVN6Render2GL13g_pHyprOpenGLE;
+    _ZGVN3Log6loggerE;
+  local:
+    *;
+};

@@ -1,16 +1,16 @@
 # hyprheic
 
-hyprheic is a Hyprland plugin for dynamic HEIF wallpapers. The scaffold builds and has been verified to load and unload in a live Hyprland v0.57.2 session. Primary-image HEIC decoding is available through a standalone developer tool; the plugin does not yet decode or render wallpapers or switch them automatically.
+hyprheic is a Hyprland plugin that renders HEIC wallpapers per output. It restores saved selections when loaded and applies new selections from its companion file picker. Automatic switching is not implemented.
 
 ## Dependencies
 
 - [Hyprland](https://github.com/hyprwm/Hyprland), with development headers for the **exact build** of the running compositor. The initial target is [v0.57.2](https://github.com/hyprwm/Hyprland/tree/v0.57.2). The plugin checks the compositor build hash at load time; a matching release number alone is not enough. Use the same compiler and C++ standard library as the target compositor.
 - [libheif](https://github.com/strukturag/libheif), with development headers and an HEVC decoder (such as libde265) for HEIC inputs.
-- CMake 3.30+, `pkg-config`, Make or another supported CMake generator, and a C++26 compiler. The upstream v0.57.2 Nix build uses GCC 16.
+- JSON-GLib 1.10+ development files for the shared per-output settings, plus CMake 3.30+, `pkg-config`, Make or another supported CMake generator, and a C++26 compiler. The upstream v0.57.2 Nix build uses GCC 16.
 
-On Kali, the packages to review are `hyprland`, `hyprland-dev`, and `libheif-dev`. The `hyprland` package includes `hyprpm`; its header build also requires `hyprwayland-scanner` and the Hyprland source-build prerequisites. Having the libheif runtime or `heif-dec` installed is not enough to compile the plugin.
+On Kali, the packages to review are `hyprland`, `hyprland-dev`, `libheif-dev`, and `libjson-glib-dev`. The `hyprland` package includes `hyprpm`; its header build also requires `hyprwayland-scanner` and the Hyprland source-build prerequisites. Having the libheif runtime or `heif-dec` installed is not enough to compile the plugin.
 
-The optional selector also requires the GTK 4, GIO, and JSON-GLib development packages and a running desktop FileChooser portal. The compositor module does not link against the GUI dependencies.
+The optional selector also requires the GTK 4 and GIO development packages and a running desktop FileChooser portal. The compositor module does not link against GTK.
 
 ## Develop locally
 
@@ -20,7 +20,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure --no-tests=error
 ```
 
-CTest checks the plugin exports and exercises matching and mismatched ABI hashes without starting Hyprland. In a separate live smoke test on `rednix`, the Nix-built `hyprheic` v0.1.0 appeared in the plugin list after loading and disappeared after unloading. The existing plugin list was restored, and the compositor remained responsive.
+CTest checks the plugin exports, ABI guard, wallpaper loading, scaling geometry, and (when enabled) selector behavior without starting Hyprland. In an earlier live smoke test on `rednix`, the scaffold loaded and unloaded, the original plugin list was restored, and the compositor remained responsive.
 
 To repeat the smoke test from a matching Hyprland session (use the package's `lib/libhyprheic.so` path for a Nix build):
 
@@ -60,13 +60,38 @@ With `hyprheic-select` on the Hyprland session's `PATH`, add this opt-in bind to
 hl.bind("SUPER + SHIFT + B", hl.dsp.exec_cmd("hyprheic-select"))
 ```
 
-The helper uses the desktop's configured [FileChooser portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html). A Hyprland portal without a native FileChooser needs a backend such as `xdg-desktop-portal-gtk`. Choose one local HEIC to see the copyable `heic-inspect` summary. The helper records the output focused when the chooser returns, not when the keybind was pressed. It does not show or apply the image and does not require the plugin to be loaded.
+The helper uses the desktop's configured [FileChooser portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html). A Hyprland portal without a native FileChooser needs a backend such as `xdg-desktop-portal-gtk`. The helper captures the output focused when the chooser returns, not when the keybind was pressed. On success it saves the selection and asks the originating Hyprland instance to apply it to that output. The result window keeps the copyable `heic-inspect` summary and reports save and application separately; it does not preview the image. If the plugin isn't loaded or application fails or remains pending, the saved entry is still available on the next load.
 
-A successful inspection saves the absolute path in `$XDG_CONFIG_HOME/hypr/hyprheic/selection.json` (usually `~/.config/hypr/hyprheic/selection.json`). The file is a JSON object keyed by Hyprland output name, for example `{"DP-1":"/home/user/Pictures/Sky.heic"}`. Other outputs' choices are preserved. Cancellation or failure leaves the previous file unchanged; the result window distinguishes inspection success from a failed save.
+A successful inspection saves the absolute path in `$XDG_CONFIG_HOME/hypr/hyprheic/selection.json` (usually `~/.config/hypr/hyprheic/selection.json`). The file is keyed by Hyprland output name:
+
+```json
+{
+  "DP-1": { "path": "/home/user/Pictures/Sky.heic", "scale": "zoom", "frame": 0 }
+}
+```
+
+Edit `scale` (`zoom` or `letterbox`) and `frame` (a nonnegative still-image index starting at the primary image) in the file; the chooser does not expose these options. Omitted values and legacy path-only strings default to `zoom` and `0`. Selecting a new path retains the output's scale and resets its frame to `0`. Selecting the same path preserves both settings. Other outputs' choices are preserved. Cancellation or a failed save leaves the previous file unchanged. Before downgrading to a selector that only understands path strings, back up the current file and replace each settings object with its `path` value.
+
+## Restore or reload wallpapers
+
+On startup the plugin loads entries for connected outputs. `zoom` centers and crops to fill; `letterbox` centers the whole image with black bars. Frame `0` is the HEIC primary still image; subsequent frames follow the remaining top-level still image IDs in ascending order. After editing the file, reload one output or all connected outputs:
+
+```sh
+hyprctl hyprheic reload DP-1  # Or omit DP-1 to reload all outputs.
+hyprctl hyprheic status "$request_id"  # Use the entire token after "queued ".
+```
+
+`reload` returns `queued <generation>:<sequence>`. Pass the entire token to `status`; it expires when the plugin unloads. `applied` means the plugin updated its texture and requested a repaint, not that a frame has already been presented. For a single-output request, the output name and exact applied path follow `applied` on separate lines. Other statuses include `pending`, `failed` (with a diagnostic), `superseded`, and `unknown`. For a custom output literally named `--`, run `hyprctl hyprheic 'reload --'` so `hyprctl` doesn't consume the name as an option separator.
+
+Wallpaper decoding limits each image to 33,554,432 pixels (128 MiB for the packed RGBA upload buffer, not a cap on total decoder memory). Failed replacements keep the last working wallpaper. An all-output reload restores the normal background for removed entries; unloading the plugin removes its drawing without changing the config or the existing wallpaper provider.
+
+File reads and decoding run on a background thread during normal use. Unloading the plugin discards queued updates but waits for any active load to return, so unloading during a slow read or decode can briefly stall Hyprland (or delay shutdown). If a read is stuck, unload can wait until it returns. For a manual unload, let any pending reload finish first.
+
+Hyprland's `render:xp_mode` skips the wallpaper pass on normal workspaces. Leave it disabled to see the wallpaper there; `applied` can still be reported when the texture was accepted but that pass is skipped. An output mirroring another display shares the source's wallpaper; when it becomes independent again, the plugin reads its saved entry afresh.
 
 ## Packaging
 
-- **hyprpm (non-Nix):** `hyprpm.toml` uses the same CMake build with Unix Makefiles, so it requires `make`. Once the repository is committed and accessible to `hyprpm`, add it with `hyprpm add <repository-url>` and enable `hyprheic`. The compositor SDK and libheif development files must resolve through `pkg-config` in the build environment. This installs the module only. For the companion tools, configure the shared CMake build with `-DHYPRHEIC_BUILD_SELECTOR=ON`, build, and run `cmake --install` with your chosen prefix. Both executables go into that prefix's `bin/`.
+- **hyprpm (non-Nix):** `hyprpm.toml` uses the same CMake build with Unix Makefiles, so it requires `make`. Once the repository is committed and accessible to `hyprpm`, add it with `hyprpm add <repository-url>` and enable `hyprheic`. The compositor SDK, libheif, and JSON-GLib development files must resolve through `pkg-config` in the build environment. This installs the module only. For the companion tools, configure the shared CMake build with `-DHYPRHEIC_BUILD_SELECTOR=ON`, build, and run `cmake --install` with your chosen prefix. Both executables go into that prefix's `bin/`.
 - **Nix:** The flake uses the Hyprland package and toolchain from its locked Nixpkgs, without the upstream Hyprland overlay. When consuming this flake from a NixOS flake that also uses Nixpkgs Hyprland, set `hyprheic.inputs.nixpkgs.follows = "nixpkgs"` to share the same input.
 
 ```sh

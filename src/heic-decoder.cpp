@@ -3,6 +3,7 @@
 #include <libheif/heif.h>
 #include <libheif/heif_items.h>
 
+#include <algorithm>
 #include <limits>
 #include <new>
 #include <set>
@@ -10,14 +11,15 @@
 #include <string_view>
 #include <utility>
 
-static std::expected<void, std::string> checkHevcImage(const heif_context* context, heif_item_id primaryId) {
+static std::expected<void, std::string> checkHevcImage(const heif_context* context, heif_item_id itemId, bool primary) {
     // Bound the number of reference groups and targets examined, including repeated targets.
     constexpr std::size_t     MAX_REFERENCES = 128 * 1024;
     constexpr auto            DIMG           = heif_fourcc('d', 'i', 'm', 'g');
 
     std::size_t               remaining = MAX_REFERENCES;
-    std::vector<heif_item_id> pending{primaryId};
-    std::set<heif_item_id>    visited{primaryId};
+    const auto                notHevc   = primary ? "primary image is not HEVC-coded" : "selected image is not HEVC-coded";
+    std::vector<heif_item_id> pending{itemId};
+    std::set<heif_item_id>    visited{itemId};
     bool                      hasHevc = false;
     const auto                release = [context](heif_item_id* refs) { heif_release_item_references(context, &refs); };
     while (!pending.empty()) {
@@ -29,26 +31,26 @@ static std::expected<void, std::string> checkHevcImage(const heif_context* conte
             continue;
         }
         if (type != heif_item_type_grid && type != heif_fourcc('i', 'd', 'e', 'n') && type != heif_fourcc('i', 'o', 'v', 'l'))
-            return std::unexpected("Read HEIC: primary image is not HEVC-coded");
+            return std::unexpected(notHevc);
 
         // Like libheif's decoder, use the first dimg group and check all its inputs.
         for (int index = 0;; ++index) {
             if (remaining == 0)
-                return std::unexpected("Read HEIC: derived image reference limit exceeded");
+                return std::unexpected("derived image reference limit exceeded");
             --remaining;
             std::uint32_t                                            referenceType = 0;
             heif_item_id*                                            rawRefs       = nullptr;
             const auto                                               count         = heif_context_get_item_references(context, id, index, &referenceType, &rawRefs);
             const std::unique_ptr<heif_item_id[], decltype(release)> refs{rawRefs, release};
             if (!refs)
-                return std::unexpected("Read HEIC: derived image is missing its inputs");
+                return std::unexpected("derived image is missing its inputs");
             if (count > remaining)
-                return std::unexpected("Read HEIC: derived image reference limit exceeded");
+                return std::unexpected("derived image reference limit exceeded");
             remaining -= count;
             if (referenceType != DIMG)
                 continue;
             if (count == 0)
-                return std::unexpected("Read HEIC: derived image is missing its inputs");
+                return std::unexpected("derived image is missing its inputs");
             for (const auto input : std::span{refs.get(), count}) {
                 if (visited.insert(input).second)
                     pending.push_back(input);
@@ -57,7 +59,7 @@ static std::expected<void, std::string> checkHevcImage(const heif_context* conte
         }
     }
     if (!hasHevc)
-        return std::unexpected("Read HEIC: primary image is not HEVC-coded");
+        return std::unexpected(notHevc);
     return {};
 }
 
@@ -79,6 +81,10 @@ namespace {
     constexpr int         MAX_METADATA_BLOCKS = 4096;
 }
 
+static bool fitsPixelBudget(int width, int height, std::uint64_t maxPixels) {
+    return width > 0 && height > 0 && static_cast<std::uint64_t>(width) <= maxPixels / static_cast<std::uint64_t>(height);
+}
+
 namespace Hyprheic {
     void CDecodedImage::SImageDeleter::operator()(heif_image* image) const noexcept {
         heif_image_release(image);
@@ -98,6 +104,9 @@ namespace Hyprheic {
     std::size_t CDecodedImage::stride() const {
         return m_stride;
     }
+    bool CDecodedImage::isPremultipliedAlpha() const {
+        return m_image && heif_image_is_premultiplied_alpha(m_image.get()) != 0;
+    }
 
     std::span<const std::uint8_t> CDecodedImage::row(std::size_t y) const {
         if (!m_image || y >= m_height)
@@ -105,7 +114,15 @@ namespace Hyprheic {
         return {m_pixels + y * m_stride, m_width * 4};
     }
 
-    std::expected<CDecodedImage, std::string> decodeHeic(const std::filesystem::path& path) try {
+    std::expected<CDecodedImage, std::string> decodeHeic(const std::filesystem::path& path) {
+        return decodeHeicFrame(path, 0);
+    }
+
+    std::expected<CDecodedImage, std::string> decodeHeicFrame(const std::filesystem::path& path, std::size_t frame) {
+        return CDecodedImage::decodeFrame(path, frame, 0);
+    }
+
+    std::expected<CDecodedImage, std::string> CDecodedImage::decodeFrame(const std::filesystem::path& path, std::size_t frame, std::uint64_t maxPixels) try {
         if (path.empty() || path.native().find('\0') != std::string::npos)
             return std::unexpected("Read HEIC: invalid path");
         if (const auto error = heif_init(nullptr); error.code != heif_error_Ok)
@@ -114,25 +131,60 @@ namespace Hyprheic {
         const std::unique_ptr<heif_context, decltype(&heif_context_free)> context{heif_context_alloc(), heif_context_free};
         if (!context)
             return std::unexpected("Allocate HEIC context: out of memory");
+        if (maxPixels != 0) {
+            // Apply the cap throughout libheif, including coded inputs of derived images.
+            auto& limit = heif_context_get_security_limits(context.get())->max_image_size_pixels;
+            limit       = limit == 0 ? maxPixels : std::min(limit, maxPixels);
+        }
         if (const auto error = heif_context_read_from_file(context.get(), path.c_str(), nullptr); error.code != heif_error_Ok)
             return failure("Read HEIC", error);
 
-        heif_image_handle*                                                             rawHandle   = nullptr;
-        const auto                                                                     handleError = heif_context_get_primary_image_handle(context.get(), &rawHandle);
+        const auto   imageName  = frame == 0 ? "primary HEIC image" : "HEIC frame " + std::to_string(frame);
+        const auto   imageCount = heif_context_get_number_of_top_level_images(context.get());
+
+        heif_item_id selectedId = 0;
+        heif_item_id primaryId  = 0;
+        if (frame != 0) {
+            if (imageCount <= 0 || frame >= static_cast<std::size_t>(imageCount))
+                return std::unexpected("Find " + imageName + ": out of range (" + std::to_string(imageCount) + " top-level images)");
+            if (const auto error = heif_context_get_primary_image_ID(context.get(), &primaryId); error.code != heif_error_Ok)
+                return failure("Find " + imageName + " (could not identify the primary item)", error);
+
+            // libheif supplies stills only, excluding thumbnails, auxiliary images and grid inputs.
+            std::vector<heif_item_id> ids(static_cast<std::size_t>(imageCount));
+            if (heif_context_get_list_of_top_level_image_IDs(context.get(), ids.data(), imageCount) != imageCount)
+                return std::unexpected("Find " + imageName + ": incomplete top-level image list");
+            const auto primary = std::ranges::find(ids, primaryId);
+            if (primary == ids.end())
+                return std::unexpected("Find " + imageName + ": primary item is not in the top-level image list");
+            ids.erase(primary);
+            std::ranges::sort(ids);
+            selectedId = ids[frame - 1];
+        }
+
+        heif_image_handle* rawHandle = nullptr;
+        const auto         handleError =
+            frame == 0 ? heif_context_get_primary_image_handle(context.get(), &rawHandle) : heif_context_get_image_handle(context.get(), selectedId, &rawHandle);
         const std::unique_ptr<heif_image_handle, decltype(&heif_image_handle_release)> handle{rawHandle, heif_image_handle_release};
         if (handleError.code != heif_error_Ok)
-            return failure("Find primary HEIC image", handleError);
+            return failure("Find " + imageName, handleError);
         if (!handle)
-            return std::unexpected("Find primary HEIC image: missing handle");
+            return std::unexpected("Find " + imageName + ": missing handle");
 
-        const auto primaryId = heif_image_handle_get_item_id(handle.get());
-        if (auto format = checkHevcImage(context.get(), primaryId); !format)
-            return std::unexpected(std::move(format.error()));
+        if (frame == 0)
+            primaryId = selectedId = heif_image_handle_get_item_id(handle.get());
+        if (const auto format = checkHevcImage(context.get(), selectedId, frame == 0); !format) {
+            const auto prefix = frame == 0 ? "Read HEIC: " : "Read " + imageName + ": ";
+            return std::unexpected(prefix + format.error());
+        }
+        if (maxPixels != 0 && !fitsPixelBudget(heif_image_handle_get_width(handle.get()), heif_image_handle_get_height(handle.get()), maxPixels))
+            return std::unexpected("Decode " + imageName + ": selected dimensions exceed wallpaper pixel budget");
 
         CDecodedImage result;
         auto&         info = result.m_info;
         info.primaryId     = primaryId;
-        info.imageCount    = heif_context_get_number_of_top_level_images(context.get());
+        info.selectedId    = selectedId;
+        info.imageCount    = imageCount;
         if (info.imageCount <= 0)
             return std::unexpected("Find primary HEIC image: invalid image count");
         if (const auto depth = heif_image_handle_get_luma_bits_per_pixel(handle.get()); depth > 0)
@@ -147,9 +199,9 @@ namespace Hyprheic {
         const auto  decodeError  = heif_decode_image(handle.get(), &rawImage, heif_colorspace_RGB, heif_chroma_interleaved_RGBA, options.get());
         result.m_image.reset(rawImage);
         if (decodeError.code != heif_error_Ok)
-            return failure("Decode primary HEIC image", decodeError);
+            return failure("Decode " + imageName, decodeError);
         if (!result.m_image)
-            return std::unexpected("Decode primary HEIC image: missing decoded image");
+            return std::unexpected("Decode " + imageName + ": missing decoded image");
 
         constexpr auto CHANNEL = heif_channel_interleaved;
         const auto     width   = heif_image_get_width(rawImage, CHANNEL);
@@ -158,9 +210,11 @@ namespace Hyprheic {
         if (!result.m_pixels || width <= 0 || height <= 0 || heif_image_get_chroma_format(rawImage) != heif_chroma_interleaved_RGBA ||
             heif_image_get_bits_per_pixel(rawImage, CHANNEL) != 32 || std::cmp_greater(width, result.m_stride / 4) ||
             result.m_stride > std::numeric_limits<std::ptrdiff_t>::max() / static_cast<std::size_t>(height))
-            return std::unexpected("Decode primary HEIC image: invalid RGBA8 plane");
+            return std::unexpected("Decode " + imageName + ": invalid RGBA8 plane");
         result.m_width  = static_cast<std::size_t>(width);
         result.m_height = static_cast<std::size_t>(height);
+        if (maxPixels != 0 && !fitsPixelBudget(width, height, maxPixels))
+            return std::unexpected("Decode " + imageName + ": decoded dimensions exceed wallpaper pixel budget");
 
         const auto iccSize = heif_image_handle_get_raw_color_profile_size(handle.get());
         if (iccSize > MAX_METADATA_BYTES)
@@ -209,4 +263,37 @@ namespace Hyprheic {
         result.m_image.get_deleter().ownsLibraryReference = std::exchange(session.active, false);
         return result;
     } catch (const std::bad_alloc&) { return std::unexpected("Decode HEIC: out of memory"); }
+
+    std::expected<SPackedRgba, std::string> decodeHeicWallpaper(const std::filesystem::path& path, std::size_t frame, std::uint64_t maxPixels) try {
+        if (maxPixels == 0)
+            return std::unexpected("Decode HEIC wallpaper: pixel budget must be positive");
+        auto image = CDecodedImage::decodeFrame(path, frame, std::min(maxPixels, WALLPAPER_MAX_PIXELS));
+        if (!image)
+            return std::unexpected(std::move(image.error()));
+
+        const auto width = image->width(), height = image->height();
+        if (width == 0 || height == 0 || width > std::numeric_limits<std::uint32_t>::max() / 4 || height > std::numeric_limits<std::uint32_t>::max() ||
+            height > std::numeric_limits<std::size_t>::max() / (width * 4))
+            return std::unexpected("Read HEIC: dimensions exceed upload limits");
+
+        SPackedRgba result{static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height), static_cast<std::uint32_t>(width * 4), {}};
+        result.rgba.reserve(result.stride * height);
+        for (std::size_t y = 0; y < height; ++y) {
+            const auto row = image->row(y);
+            result.rgba.insert(result.rgba.end(), row.begin(), row.end());
+        }
+
+        const bool premultiplied = image->isPremultipliedAlpha();
+        for (std::size_t offset = 0; offset < result.rgba.size(); offset += 4) {
+            const auto alpha = result.rgba[offset + 3];
+            if (alpha == 255)
+                continue;
+            if (!premultiplied) {
+                for (std::size_t channel = 0; channel < 3; ++channel)
+                    result.rgba[offset + channel] = (result.rgba[offset + channel] * alpha + 127) / 255;
+            }
+            result.rgba[offset + 3] = 255;
+        }
+        return result;
+    } catch (const std::bad_alloc&) { return std::unexpected("Pack HEIC wallpaper: out of memory"); }
 }

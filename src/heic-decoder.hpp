@@ -28,13 +28,21 @@ namespace Hyprheic {
     };
 
     struct SImageInfo {
-        std::uint32_t               primaryId  = 0;
-        int                         imageCount = 0;
+        std::uint32_t               primaryId  = 0; // Container's primary item.
+        std::uint32_t               selectedId = 0; // Decoded item; source metadata describes this item.
+        int                         imageCount = 0; // Number of top-level still images.
         std::optional<int>          sourceBitDepth;
         bool                        sourceHasAlpha = false;
         std::vector<std::uint8_t>   iccProfile;
         std::optional<SNclxProfile> nclxProfile;
         std::vector<SMetadataBlock> metadata;
+    };
+
+    struct SPackedRgba {
+        std::uint32_t             width  = 0;
+        std::uint32_t             height = 0;
+        std::uint32_t             stride = 0;
+        std::vector<std::uint8_t> rgba;
     };
 
     class CDecodedImage {
@@ -46,12 +54,16 @@ namespace Hyprheic {
         [[nodiscard]] std::size_t       width() const;
         [[nodiscard]] std::size_t       height() const;
         [[nodiscard]] std::size_t       stride() const;
+        // Applies to the decoded RGBA8 bytes, not the source item metadata.
+        [[nodiscard]] bool isPremultipliedAlpha() const;
         // RGBA8, without row padding. Views are valid while the result owns the image.
         [[nodiscard]] std::span<const std::uint8_t> row(std::size_t y) const;
 
       private:
         CDecodedImage() = default;
-        friend std::expected<CDecodedImage, std::string> decodeHeic(const std::filesystem::path& path);
+        friend std::expected<CDecodedImage, std::string> decodeHeicFrame(const std::filesystem::path& path, std::size_t frame);
+        friend std::expected<SPackedRgba, std::string>   decodeHeicWallpaper(const std::filesystem::path& path, std::size_t frame, std::uint64_t maxPixels);
+        static std::expected<CDecodedImage, std::string> decodeFrame(const std::filesystem::path& path, std::size_t frame, std::uint64_t maxPixels);
 
         struct SImageDeleter {
             bool ownsLibraryReference = false;
@@ -67,4 +79,11 @@ namespace Hyprheic {
     };
 
     [[nodiscard]] std::expected<CDecodedImage, std::string> decodeHeic(const std::filesystem::path& path);
+    // Frame zero is primary; subsequent frames are the remaining top-level stills in ascending item-ID order.
+    [[nodiscard]] std::expected<CDecodedImage, std::string> decodeHeicFrame(const std::filesystem::path& path, std::size_t frame);
+
+    // Supports 8K UHD (7680 x 4320); limits the packed result to 128 MiB.
+    inline constexpr std::uint64_t WALLPAPER_MAX_PIXELS = 1ULL << 25;
+    // Decodes and composites over black into opaque, tightly packed RGBA8. maxPixels may only tighten the default cap.
+    [[nodiscard]] std::expected<SPackedRgba, std::string> decodeHeicWallpaper(const std::filesystem::path& path, std::size_t frame, std::uint64_t maxPixels = WALLPAPER_MAX_PIXELS);
 }

@@ -71,8 +71,13 @@ static void expectSelection(const fs::path& base, const Selection& expected) {
     require(json_object_get_size(object) == expected.size(), "Unexpected number of saved outputs");
     for (const auto& [output, path] : expected) {
         auto* member = json_object_get_member(object, output.c_str());
-        require(member && JSON_NODE_HOLDS_VALUE(member) && json_node_get_value_type(member) == G_TYPE_STRING, "Selection is missing or not a string: " + output);
-        require(path == json_node_get_string(member), "Wrong saved path for " + output);
+        require(member && JSON_NODE_HOLDS_OBJECT(member), "Selection is missing or not an object: " + output);
+        auto*       entry      = json_node_get_object(member);
+        const auto* actualPath = json_object_get_string_member(entry, "path");
+        const auto* scale      = json_object_get_string_member(entry, "scale");
+        require(actualPath && path == actualPath, "Wrong saved path for " + output);
+        require(scale && "zoom"sv == scale, "Wrong default scale");
+        require(json_object_has_member(entry, "frame") && json_object_get_int_member(entry, "frame") == 0, "Wrong default frame");
     }
 }
 
@@ -121,6 +126,31 @@ static void writeBytes(const fs::path& path, std::string_view bytes) {
     file.close();
 }
 
+static void testSettings(const fs::path& base) {
+    require(setenv("XDG_CONFIG_HOME", base.c_str(), 1) == 0, "Cannot set XDG_CONFIG_HOME");
+    const auto file = selectionPath(base);
+    fs::create_directories(file.parent_path());
+    writeBytes(file, R"({"DP-1":{"path":"/old.heic","scale":"letterbox","frame":2},"DP-2":"/legacy.heic","DP-3":{"path":"/defaults.heic"}})");
+    require(Hyprheic::selectionConfigPath() == file, "Reader and writer use different config paths");
+    const auto entries = Hyprheic::readSelections(file);
+    require(entries.size() == 3, "Wrong number of loaded entries");
+    const auto& chosen = entries.at("DP-1");
+    require(chosen.path == "/old.heic" && chosen.scale == Hyprheic::EWallpaperScale::LETTERBOX && chosen.frame == 2, "Explicit settings not loaded");
+    for (const auto output : {"DP-2", "DP-3"}) {
+        const auto& defaults = entries.at(output);
+        require(defaults.path == (output == "DP-2"sv ? "/legacy.heic" : "/defaults.heic") && defaults.scale == Hyprheic::EWallpaperScale::ZOOM && defaults.frame == 0,
+                "Legacy or omitted settings did not receive defaults");
+    }
+    require(Hyprheic::readSelections(base / "missing.json").empty(), "A missing config is not an empty selection");
+    Hyprheic::saveSelection("DP-1", "/old.heic");
+    auto saved = readBytes(file);
+    require(saved.contains(R"("scale":"letterbox","frame":2)"), "Reselecting the same path changed its settings");
+    require(saved.contains(R"("DP-2":"/legacy.heic")") && saved.contains(R"("DP-3":{"path":"/defaults.heic"})"), "Reselecting changed another output");
+    Hyprheic::saveSelection("DP-1", "/new.heic");
+    saved = readBytes(file);
+    require(saved.contains(R"("path":"/new.heic","scale":"letterbox","frame":0)"), "Changing the path did not preserve scale and reset frame");
+}
+
 static void testInvalidInput(const fs::path& base) {
     require(setenv("XDG_CONFIG_HOME", base.c_str(), 1) == 0, "Cannot set XDG_CONFIG_HOME");
     Hyprheic::saveSelection("DP-1", "/old.heic");
@@ -146,6 +176,13 @@ static void testMalformedConfig(const fs::path& base) {
              R"({"DP-1":"/old.heic",})"sv,
              R"({"DP-1":"/old.heic","DP-\u0031":"/other.heic"})"sv,
              R"({"DP-1":"/old.heic","DP-2":null})"sv,
+             R"({"DP-1":{"path":"/old.heic","scale":"stretch"}})"sv,
+             R"({"DP-1":{"path":"/old.heic","scale":null}})"sv,
+             R"({"DP-1":{"path":"/old.heic","frame":-1}})"sv,
+             R"({"DP-1":{"path":"/old.heic","frame":1.5}})"sv,
+             R"({"DP-1":{"path":"/old.heic","frame":"1"}})"sv,
+             R"({"DP-1":{"path":"/old.heic","frame":18446744073709551616}})"sv,
+             R"({"DP-1":{"path":"/old.heic","p\u0061th":"/duplicate.heic"}})"sv,
              R"({"DP-1":"relative.heic"})"sv,
              R"({"":"/old.heic"})"sv,
              R"({"DP-1":"/old.heic\u0000extra"})"sv,
@@ -267,6 +304,7 @@ int main() {
         fs::current_path(temp.directory);
         require(setenv("HOME", temp.directory.c_str(), 1) == 0, "Cannot set HOME");
         testOverwrite(temp.directory / "xdg");
+        testSettings(temp.directory / "settings");
         testXdgFallback(temp.directory);
         testInvalidInput(temp.directory / "invalid-input");
         testMalformedConfig(temp.directory / "malformed-config");

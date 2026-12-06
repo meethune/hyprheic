@@ -1,11 +1,15 @@
 #include "wallpaper-select.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <gio/gio.h>
 #include <json-glib/json-glib.h>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 
 std::optional<std::string> Hyprheic::chooseHeic() {
     constexpr auto PORTAL  = "org.freedesktop.portal.Desktop";
@@ -164,9 +168,40 @@ static std::string bytesToString(GBytes* bytes) {
     return size ? std::string(data, size) : std::string{};
 }
 
-Hyprheic::TCommandResult Hyprheic::runCommand(const std::vector<std::string>& args) {
+static bool communicateUntil(GSubprocess* child, Hyprheic::TCommandDeadline deadline, GBytes** out, GBytes** diagnostic, GError** error) {
+    g_autoptr(GMainContext) context      = g_main_context_new();
+    g_autoptr(GMainContextPusher) pusher = g_main_context_pusher_new(context);
+    g_autoptr(GCancellable) cancellation = g_cancellable_new();
+    g_autoptr(GSource) timer             = g_timeout_source_new(0);
+    g_source_set_callback(
+        timer,
+        [](gpointer data) -> gboolean {
+            g_cancellable_cancel(G_CANCELLABLE(data));
+            return G_SOURCE_REMOVE;
+        },
+        cancellation, nullptr);
+    const auto remaining = std::max(std::chrono::microseconds::zero(), std::chrono::ceil<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now()));
+    g_source_set_ready_time(timer, g_get_monotonic_time() + remaining.count());
+    g_source_attach(timer, context);
+
+    g_autoptr(GAsyncResult) result = nullptr;
+    g_subprocess_communicate_async(
+        child, nullptr, cancellation, [](GObject*, GAsyncResult* reply, gpointer data) { *static_cast<GAsyncResult**>(data) = G_ASYNC_RESULT(g_object_ref(reply)); }, &result);
+    while (!result)
+        g_main_context_iteration(context, TRUE);
+    g_source_destroy(timer);
+    // Cancel pipe I/O as well as stopping the child so a pipe held open by
+    // another process cannot keep the selector waiting after the deadline.
+    if (g_cancellable_is_cancelled(cancellation))
+        g_subprocess_force_exit(child);
+    return g_subprocess_communicate_finish(child, result, out, diagnostic, error);
+}
+
+Hyprheic::TCommandResult Hyprheic::runCommand(const std::vector<std::string>& args, std::optional<TCommandDeadline> deadline) {
     if (args.empty() || args.front().empty())
         return std::unexpected("No executable specified.");
+    if (deadline && std::chrono::steady_clock::now() >= *deadline)
+        return std::unexpected("The command deadline expired.");
     std::vector<const char*> argv;
     argv.reserve(args.size() + 1);
     for (const auto& arg : args)
@@ -181,7 +216,9 @@ Hyprheic::TCommandResult Hyprheic::runCommand(const std::vector<std::string>& ar
 
     g_autoptr(GBytes) out        = nullptr;
     g_autoptr(GBytes) diagnostic = nullptr;
-    if (!g_subprocess_communicate(child, nullptr, nullptr, &out, &diagnostic, &error))
+    const bool communicated =
+        deadline ? communicateUntil(child, *deadline, &out, &diagnostic, &error) : g_subprocess_communicate(child, nullptr, nullptr, &out, &diagnostic, &error);
+    if (!communicated)
         return std::unexpected(error->message);
     if (g_subprocess_get_successful(child))
         return bytesToString(out);
@@ -202,6 +239,105 @@ static std::string siblingInspector() {
     return (self.parent_path() / "heic-inspect").string();
 }
 
+static std::string_view hyprctlReply(std::string_view reply) {
+    // hyprctl prints the socket response with one additional newline. A path
+    // in the response may itself end in whitespace, including a newline.
+    if (reply.ends_with('\n'))
+        reply.remove_suffix(1);
+    return reply;
+}
+
+static bool validRequestToken(std::string_view token) {
+    constexpr std::size_t GENERATION_LENGTH = 32;
+    if (token.size() <= GENERATION_LENGTH + 1 || token[GENERATION_LENGTH] != ':' ||
+        token.substr(0, GENERATION_LENGTH).find_first_not_of("0123456789abcdef") != std::string_view::npos)
+        return false;
+
+    const auto seq = token.substr(GENERATION_LENGTH + 1);
+    if (seq.front() == '0')
+        return false;
+    std::uint64_t number  = 0;
+    const auto [end, err] = std::from_chars(seq.data(), seq.data() + seq.size(), number);
+    return err == std::errc{} && end == seq.data() + seq.size() && number != 0;
+}
+
+static bool validReloadOutput(std::string_view output) {
+    return !output.empty() && output.find_first_of("/ \t\r\n\v\f") == std::string_view::npos && !output.contains('\0');
+}
+
+static std::string requestApplication(const Hyprheic::TRunCommand& run, const std::string& instance, const std::string& output, std::string_view path) {
+    using namespace std::chrono_literals;
+    constexpr auto QUEUED            = std::string_view("queued ");
+    constexpr auto APPLIED           = std::string_view("applied\n");
+    constexpr auto FAILED            = std::string_view("failed ");
+    constexpr auto PLUGIN_NOT_LOADED = "Application unavailable: the Hyprheic plugin is not loaded.";
+
+    if (!validReloadOutput(output))
+        return "Application failed: the output name cannot be sent to Hyprheic.";
+
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    // hyprctl joins argv with spaces and discards every standalone "--". Keep the
+    // verb and output together so even an output named "--" survives intact.
+    const auto queued = run({"hyprctl", "-i", instance, "hyprheic", "reload " + output}, deadline);
+    if (std::chrono::steady_clock::now() >= deadline)
+        return "Application unavailable: the reload request was not acknowledged before the wait expired.";
+    if (!queued)
+        return "Application unavailable: " + std::string(hyprctlReply(queued.error()));
+
+    constexpr auto INVALID_ACK = "Application unavailable: unexpected reload acknowledgment.";
+    if (!queued->ends_with('\n'))
+        return INVALID_ACK;
+    const auto ack = hyprctlReply(*queued);
+    if (ack == "unknown request")
+        return PLUGIN_NOT_LOADED;
+    if (ack.starts_with(FAILED) && ack.size() > FAILED.size())
+        return "Application failed: " + std::string(ack.substr(FAILED.size()));
+    if (!ack.starts_with(QUEUED))
+        return INVALID_ACK;
+    const std::string token(ack.substr(QUEUED.size()));
+    if (!validRequestToken(token))
+        return INVALID_ACK;
+
+    constexpr auto INVALID_STATUS = "Application unavailable: unexpected reload status.";
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto status = run({"hyprctl", "-i", instance, "hyprheic", "status", token}, deadline);
+        if (std::chrono::steady_clock::now() >= deadline)
+            break;
+        if (!status)
+            return "Application unavailable: " + std::string(hyprctlReply(status.error()));
+        const auto reply = hyprctlReply(*status);
+        if (!status->ends_with('\n'))
+            return INVALID_STATUS;
+        if (reply.starts_with(APPLIED)) {
+            const auto payload = reply.substr(APPLIED.size());
+            const auto newline = payload.find('\n');
+            if (newline == std::string_view::npos)
+                return INVALID_STATUS;
+            const auto appliedOutput = payload.substr(0, newline);
+            const auto appliedPath   = payload.substr(newline + 1);
+            if (!validReloadOutput(appliedOutput) || !appliedPath.starts_with('/') || appliedPath.contains('\0'))
+                return INVALID_STATUS;
+            if (appliedOutput != output)
+                return "Application failed: Hyprheic reported a different output.";
+            if (appliedPath != path)
+                return "Application failed: Hyprheic reported a different wallpaper path.";
+            return "Applied wallpaper on " + output + '.';
+        }
+        if (reply.starts_with(FAILED) && reply.size() > FAILED.size())
+            return "Application failed: " + std::string(reply.substr(FAILED.size()));
+        if (reply == "superseded")
+            return "Application superseded by a newer reload.";
+        if (reply == "unknown")
+            return "Application unavailable: Hyprheic does not recognize the request.";
+        if (reply == "unknown request")
+            return PLUGIN_NOT_LOADED;
+        if (reply != "pending")
+            return INVALID_STATUS;
+        std::this_thread::sleep_until(std::min(deadline, std::chrono::steady_clock::now() + 50ms));
+    }
+    return "Application pending: the wait for confirmation expired.";
+}
+
 std::optional<Hyprheic::SSelectionResult> Hyprheic::inspectSelection(const std::optional<std::string>& path, std::string_view instance, const TRunCommand& run,
                                                                      const TSaveSelection& save, std::string_view inspector) {
     if (!path)
@@ -210,17 +346,17 @@ std::optional<Hyprheic::SSelectionResult> Hyprheic::inspectSelection(const std::
     // hyprctl interprets -i without an underscore as a numeric instance index.
     if (!instance.contains('_') || !std::ranges::all_of(instance, [](char c) { return g_ascii_isalnum(c) || c == '_' || c == '-'; }))
         throw std::runtime_error("Missing or invalid launching HYPRLAND_INSTANCE_SIGNATURE.");
-    const auto monitors = run({"hyprctl", "-i", std::string(instance), "-j", "monitors"});
+    const auto monitors = run({"hyprctl", "-i", std::string(instance), "-j", "monitors"}, std::nullopt);
     if (!monitors)
         throw std::runtime_error("Could not query the launching Hyprland instance: " + monitors.error());
     const auto output = parseFocusedOutput(*monitors);
 
-    const auto summary = run({inspector.empty() ? siblingInspector() : std::string(inspector), *path});
+    const auto summary = run({inspector.empty() ? siblingInspector() : std::string(inspector), *path}, std::nullopt);
     if (!summary)
         return SSelectionResult{false, "HEIC inspection failed for " + output + ":\n\n" + summary.error()};
 
     try {
         save(output, *path);
     } catch (const std::runtime_error& error) { return SSelectionResult{false, "Could not save the selection for " + output + ": " + error.what() + "\n\n" + *summary}; }
-    return SSelectionResult{true, "Saved selection for " + output + ".\n\n" + *summary};
+    return SSelectionResult{true, "Saved selection for " + output + ".\n" + requestApplication(run, std::string(instance), output, *path) + "\n\n" + *summary};
 }

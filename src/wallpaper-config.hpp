@@ -1,8 +1,28 @@
 #pragma once
 
+#include <cstddef>
+#include <filesystem>
+#include <map>
+#include <string>
 #include <string_view>
 
 namespace Hyprheic {
+    enum class EWallpaperScale {
+        ZOOM,
+        LETTERBOX
+    };
+
+    struct SWallpaperSelection {
+        std::string     path;
+        EWallpaperScale scale = EWallpaperScale::ZOOM;
+        std::size_t     frame = 0;
+    };
+
+    using TWallpaperSelections = std::map<std::string, SWallpaperSelection, std::less<>>;
+
+    [[nodiscard]] std::filesystem::path selectionConfigPath();
+    [[nodiscard]] TWallpaperSelections  readSelections(const std::filesystem::path& file);
+
     // Update one monitor's selection or throw std::runtime_error without replacing the previous file.
     void saveSelection(std::string_view output, std::string_view path);
 }

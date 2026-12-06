@@ -1,20 +1,238 @@
-#include <hyprland/src/plugins/PluginAPI.hpp>
+#include "wallpaper-geometry.hpp"
+#include "wallpaper-load.hpp"
+#include "wallpaper-outputs.hpp"
 
+// The SDK defines compositor singletons as inline variables. Their default visibility is
+// necessary for ELF to bind references to the host's instances instead of private copies.
+#pragma GCC visibility push(default)
+#include <hyprland/src/plugins/PluginAPI.hpp>
+#include <hyprland/src/Compositor.hpp>
+#include <hyprland/src/event/EventBus.hpp>
+#include <hyprland/src/render/OpenGL.hpp>
+#include <hyprland/src/render/Renderer.hpp>
+#include <hyprland/src/render/Texture.hpp>
+#include <hyprland/src/render/pass/RectPassElement.hpp>
+#include <hyprland/src/render/pass/TexPassElement.hpp>
+#include <hyprland/src/state/MonitorState.hpp>
+#pragma GCC visibility pop
+#include <drm_fourcc.h>
+#include <wayland-server-core.h>
+
+#include <algorithm>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
+
+namespace Hyprheic {
+    static PHLMONITOR findOutput(std::string_view output) {
+        if (!State::monitorState())
+            return {};
+        const auto& outputs = State::monitorState()->monitors();
+        const auto  it      = std::ranges::find_if(outputs, [output](const auto& monitor) { return monitor->m_name == output && !monitor->isMirror(); });
+        return it == outputs.end() ? PHLMONITOR{} : *it;
+    }
+
+    static std::vector<std::string> connectedOutputs() {
+        std::vector<std::string> outputs;
+        if (State::monitorState()) {
+            // layoutChanged listeners need not run after Hyprland refreshes its active list.
+            for (const auto& monitor : State::monitorState()->allMonitors()) {
+                if (monitor->enabled() && !monitor->isMirror())
+                    outputs.push_back(monitor->m_name);
+            }
+        }
+        return outputs;
+    }
+
+    static void damageOutput(const PHLMONITOR& monitor) {
+        monitor->m_blurFBDirty = true;
+        g_pHyprRenderer->damageMonitor(monitor);
+    }
+
+    static std::expected<SP<Render::ITexture>, std::string> upload(SDecodedWallpaper& wallpaper) {
+        auto& opengl = Render::GL::g_pHyprOpenGL;
+        if (!opengl || !g_pHyprRenderer || opengl->m_eglContext == EGL_NO_CONTEXT)
+            return std::unexpected("renderer is unavailable");
+
+        // The event source runs outside a render pass, including when an opaque fullscreen client scans out directly.
+        opengl->makeEGLCurrent();
+        if (eglGetCurrentContext() != opengl->m_eglContext || glGetError() == GL_CONTEXT_LOST)
+            return std::unexpected("renderer has no usable GL context");
+
+        GLint limit = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
+        if (limit <= 0 || wallpaper.width > static_cast<unsigned>(limit) || wallpaper.height > static_cast<unsigned>(limit))
+            return std::unexpected("HEIC exceeds the GPU texture size limit");
+
+        // DRM ABGR8888 is RGBA byte order on the little-endian GL renderer. The worker supplies opaque pixels.
+        const Vector2D size{static_cast<int>(wallpaper.width), static_cast<int>(wallpaper.height)};
+        auto           texture = g_pHyprRenderer->createTexture(DRM_FORMAT_ABGR8888, wallpaper.rgba.data(), wallpaper.stride, size, false, true);
+        const auto     error   = glGetError(); // A generated texture name alone doesn't prove that glTexImage2D succeeded.
+        if (!texture || !texture->ok() || error != GL_NO_ERROR)
+            return std::unexpected("GPU texture upload failed");
+
+        // Hyprland's GL debugging can consume glTexImage2D errors. Reupload the last pixel
+        // through an unwrapped GLES call to check that storage was allocated, even on GLES 3.0.
+        texture->bind();
+        glTexSubImage2D(GL_TEXTURE_2D, 0, static_cast<int>(size.x) - 1, static_cast<int>(size.y) - 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                        wallpaper.rgba.data() + wallpaper.rgba.size() - 4);
+        const auto storageError = glGetError();
+        texture->unbind();
+        if (storageError != GL_NO_ERROR)
+            return std::unexpected("GPU texture storage is unavailable");
+        return texture;
+    }
+
+    class CWallpaperPlugin {
+      public:
+        explicit CWallpaperPlugin(HANDLE handle) : m_handle(handle) {
+            m_source.reset(wl_event_loop_add_fd(g_pCompositor->m_wlEventLoop, m_loader.fd(), WL_EVENT_READABLE, &onReady, this));
+            if (!m_source)
+                throw std::runtime_error("hyprheic: could not watch wallpaper loader");
+
+            auto& events = Event::bus()->m_events;
+            m_render     = events.render.stage.listen([this](const auto& event) { render(event); });
+            m_layout     = events.monitor.layoutChanged.listen([this] { reconcileOutputs(); });
+            m_added      = events.monitor.added.listen([this](const PHLMONITOR&) { reconcileOutputs(); });
+            m_removed    = events.monitor.removed.listen([this](const PHLMONITOR& monitor) { reconcileOutputs(monitor->m_name); });
+
+            reconcileOutputs();
+            m_command = HyprlandAPI::registerHyprCtlCommand(m_handle,
+                                                            {
+                                                                .name  = "hyprheic ",
+                                                                .match = IPC::Socket1::COMMAND_MATCH_PREFIX,
+                                                                .handler =
+                                                                    [this](const IPC::Socket1::SRequest& request) {
+                                                                        const auto outputs =
+                                                                            request.command.starts_with("hyprheic reload") ? connectedOutputs() : std::vector<std::string>{};
+                                                                        return m_loader.command(request.command, outputs);
+                                                                    },
+                                                            });
+            if (!m_command)
+                throw std::runtime_error("hyprheic: could not register reload and status commands");
+        }
+
+        ~CWallpaperPlugin() {
+            HyprlandAPI::unregisterHyprCtlCommand(m_handle, m_command);
+            m_source.reset();
+            m_layout.reset();
+            m_removed.reset();
+            m_added.reset();
+            m_render.reset();
+            if (!g_pCompositor->m_isShuttingDown && g_pHyprRenderer) {
+                for (const auto& [output, wallpaper] : m_wallpapers) {
+                    if (const auto monitor = findOutput(output))
+                        damageOutput(monitor);
+                }
+            }
+        }
+
+      private:
+        struct SCachedWallpaper {
+            SP<Render::ITexture> texture;
+            EWallpaperScale      scale;
+        };
+
+        void reconcileOutputs(std::string_view removing = {}) {
+            const auto        outputs = connectedOutputs();
+            TWallpaperOutputs next(outputs.begin(), outputs.end());
+            if (!removing.empty())
+                next.erase(std::string{removing});
+            auto added = reconcileWallpaperOutputs(m_activeOutputs, std::move(next), [this](const auto& output) {
+                m_loader.removeOutput(output);
+                m_wallpapers.erase(output);
+            });
+            if (!added.empty())
+                m_loader.restore(added);
+        }
+
+        static int onReady(int, std::uint32_t, void* data) {
+            auto&      self  = *static_cast<CWallpaperPlugin*>(data);
+            const auto error = self.m_loader.dispatchReady([&self](const auto& output, auto& image) { return self.apply(output, image); });
+            if (!error.empty())
+                LOG(Log::WARN, "hyprheic: {}", error);
+            return 0;
+        }
+
+        std::string apply(const std::string& output, std::optional<SDecodedWallpaper>& image) {
+            const auto monitor = findOutput(output);
+            if (!monitor || !g_pHyprRenderer)
+                return "output is no longer available: " + output;
+            if (!image) {
+                if (m_wallpapers.erase(output))
+                    damageOutput(monitor);
+                return {};
+            }
+            auto texture = upload(*image);
+            if (!texture)
+                return output + ": " + texture.error();
+            m_wallpapers.insert_or_assign(output, SCachedWallpaper{std::move(*texture), image->setting.scale});
+            damageOutput(monitor);
+            return {};
+        }
+
+        void render(const Event::SRenderStageEvent& event) const {
+            if (event.stage != RENDER_POST_WALLPAPER || !event.context || !event.monitor || event.monitor->isMirror())
+                return;
+            const auto entry = m_wallpapers.find(event.monitor->m_name);
+            if (entry == m_wallpapers.end())
+                return;
+
+            auto& ctx                    = event.context->get();
+            const auto& [texture, scale] = entry->second;
+            const auto output            = event.monitor->m_transformedSize;
+            const auto geometry          = wallpaperBox(texture->m_size.x, texture->m_size.y, output.x, output.y, scale);
+            if (geometry.width <= 0 || geometry.height <= 0)
+                return;
+
+            const CBox viewport{{}, output};
+            if (scale == EWallpaperScale::LETTERBOX) {
+                CRectPassElement::SRectData bars;
+                bars.box   = viewport;
+                bars.color = CHyprColor{0.F, 0.F, 0.F, 1.F};
+                Render::IHyprRenderer::addPassElement(ctx, makeUnique<CRectPassElement>(bars));
+            }
+
+            CTexPassElement::SRenderData wallpaper;
+            wallpaper.tex        = texture;
+            wallpaper.box        = {geometry.x, geometry.y, geometry.width, geometry.height};
+            wallpaper.clipRegion = viewport;
+            Render::IHyprRenderer::addPassElement(ctx, makeUnique<CTexPassElement>(std::move(wallpaper)));
+        }
+
+        HANDLE                                                                                                      m_handle;
+        std::map<std::string, SCachedWallpaper>                                                                     m_wallpapers;
+        CWallpaperLoader                                                                                            m_loader;
+        std::unique_ptr<wl_event_source, decltype([](wl_event_source* source) { wl_event_source_remove(source); })> m_source;
+        CHyprSignalListener                                                                                         m_render, m_added, m_removed, m_layout;
+        TWallpaperOutputs                                                                                           m_activeOutputs;
+        SP<IPC::Socket1::SCommand>                                                                                  m_command;
+    };
+}
+
+static std::unique_ptr<Hyprheic::CWallpaperPlugin> plugin;
 
 APICALL EXPORT std::string PLUGIN_API_VERSION() {
     return HYPRLAND_API_VERSION;
 }
 
-APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE) {
+APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     if (std::string_view{__hyprland_api_get_hash()} != __hyprland_api_get_client_hash())
         throw std::runtime_error("hyprheic: Hyprland build mismatch; rebuild against the running compositor");
 
-    return {
+    if (!g_pCompositor || !g_pCompositor->m_wlEventLoop)
+        throw std::runtime_error("hyprheic: compositor event loop is unavailable");
+
+    PLUGIN_DESCRIPTION_INFO description{
         "hyprheic",
         "Dynamic HEIF wallpaper plugin for Hyprland",
         "hyprheic contributors",
         HYPRHEIC_VERSION,
     };
+    plugin = std::make_unique<Hyprheic::CWallpaperPlugin>(handle);
+    return description;
+}
+
+APICALL EXPORT void PLUGIN_EXIT() {
+    plugin.reset();
 }

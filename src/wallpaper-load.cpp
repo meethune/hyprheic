@@ -1,0 +1,244 @@
+#include "wallpaper-load.hpp"
+#include "heic-decoder.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <charconv>
+#include <format>
+#include <limits>
+#include <stdexcept>
+#include <system_error>
+#include <fcntl.h>
+#include <sys/eventfd.h>
+#include <sys/random.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+using namespace Hyprheic;
+
+static std::expected<SDecodedWallpaper, std::string> decodeWallpaper(const SWallpaperSelection& setting) {
+    // Reopen the verified regular file by descriptor: a stale selection must not block on a FIFO,
+    // including when its pathname is replaced between validation and libheif's open.
+    const Hyprutils::OS::CFileDescriptor file{open(setting.path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
+    if (!file.isValid())
+        return std::unexpected("Open HEIC: " + std::error_code(errno, std::generic_category()).message());
+    struct stat info{};
+    if (fstat(file.get(), &info) != 0 || !S_ISREG(info.st_mode))
+        return std::unexpected("Read HEIC: expected a regular file");
+
+    auto image = decodeHeicWallpaper(std::filesystem::path{"/proc/self/fd"} / std::to_string(file.get()), setting.frame);
+    if (!image)
+        return std::unexpected(std::move(image.error()));
+    return SDecodedWallpaper{setting, image->width, image->height, image->stride, std::move(image->rgba)};
+}
+
+CWallpaperLoader::CWallpaperLoader(TConfigPath configPath) : m_configPath(std::move(configPath)), m_event(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {
+    if (!m_event.isValid())
+        throw std::system_error(errno, std::generic_category(), "hyprheic: eventfd");
+    m_worker = std::jthread{[this](std::stop_token stop) { run(stop); }};
+}
+
+CWallpaperLoader::~CWallpaperLoader() {
+    // jthread requests stop and joins before any queue or descriptor member is destroyed.
+    ;
+}
+
+int CWallpaperLoader::fd() const {
+    return m_event.get();
+}
+
+std::string CWallpaperLoader::newGeneration() {
+    // A static counter could reset when the compositor dlcloses the module.
+    std::array<std::uint64_t, 2> generation{};
+    ssize_t                      count = 0;
+    do {
+        count = getrandom(generation.data(), sizeof(generation), GRND_NONBLOCK);
+    } while (count < 0 && errno == EINTR);
+    if (count < 0)
+        throw std::system_error(errno, std::generic_category(), "hyprheic: request generation");
+    if (count != static_cast<ssize_t>(sizeof(generation)))
+        throw std::runtime_error("hyprheic: incomplete request generation");
+    return std::format("{:016x}{:016x}", generation[0], generation[1]);
+}
+
+std::string CWallpaperLoader::acknowledgment(TId id) const {
+    return "queued " + m_generation + ':' + std::to_string(id);
+}
+
+std::string CWallpaperLoader::command(std::string_view request, const std::vector<std::string>& connectedOutputs) {
+    if (request.starts_with("hyprheic status ")) {
+        const auto token     = request.substr(std::string_view{"hyprheic status "}.size());
+        const auto delimiter = token.find(':');
+        if (delimiter == std::string_view::npos || token.substr(0, delimiter) != m_generation)
+            return "unknown";
+        const auto arg = token.substr(delimiter + 1);
+        if (arg.empty() || arg.front() == '0')
+            return "unknown";
+        TId id                  = 0;
+        const auto [end, error] = std::from_chars(arg.data(), arg.data() + arg.size(), id);
+        return error == std::errc{} && end == arg.data() + arg.size() && id > 0 ? status(id) : "unknown";
+    }
+    if (request == "hyprheic status")
+        return "unknown";
+    if (request == "hyprheic reload")
+        return acknowledgment(enqueue(connectedOutputs, true));
+    if (request.starts_with("hyprheic reload ")) {
+        const auto output = request.substr(std::string_view{"hyprheic reload "}.size());
+        if (output.empty() || output.find_first_of("/ \t\r\n\v\f") != std::string_view::npos || output.contains('\0'))
+            return "failed expected a single output name";
+        if (std::ranges::find(connectedOutputs, output) == connectedOutputs.end())
+            return acknowledgment(enqueue({}, false, "output is not connected"));
+        return acknowledgment(enqueue({std::string{output}}, false));
+    }
+    return "failed usage: hyprheic reload [OUTPUT] or hyprheic status REQUEST";
+}
+
+void CWallpaperLoader::restore(const std::vector<std::string>& outputs) {
+    if (!outputs.empty())
+        enqueue(outputs, true);
+}
+
+CWallpaperLoader::TId CWallpaperLoader::enqueue(const std::vector<std::string>& outputs, bool all, std::string error) {
+    const auto id = ++m_lastId;
+    m_requests.emplace(id, SRequest{.remaining = outputs.size(), .all = all, .failure = std::move(error)});
+    if (outputs.empty()) {
+        remember(id);
+        return id;
+    }
+
+    {
+        const std::lock_guard lock{m_mutex};
+        for (const auto& output : outputs) {
+            if (const auto old = m_latest.find(output); old != m_latest.end())
+                complete(old->second, output, {}, {}, true);
+            m_latest.emplace(output, id);
+            m_jobs.insert_or_assign(output, SJob{id, output, all});
+        }
+    }
+    m_ready.notify_one();
+    return id;
+}
+
+void CWallpaperLoader::removeOutput(const std::string& output) {
+    if (const auto current = m_latest.find(output); current != m_latest.end())
+        complete(current->second, output, "output disconnected before application");
+    const std::lock_guard lock{m_mutex};
+    m_jobs.erase(output);
+}
+
+void CWallpaperLoader::remember(TId id) {
+    constexpr std::size_t HISTORY = 128;
+    m_completed.push_back(id);
+    if (m_completed.size() > HISTORY) {
+        m_requests.erase(m_completed.front());
+        m_completed.pop_front();
+    }
+}
+
+void CWallpaperLoader::complete(TId id, const std::string& output, std::string error, std::string path, bool superseded) {
+    m_latest.erase(output);
+    auto& entry = m_requests.at(id);
+    entry.superseded |= superseded;
+    if (!error.empty() && entry.failure.empty())
+        entry.failure = std::move(error);
+    if (!entry.all) {
+        entry.output = output;
+        entry.path   = std::move(path);
+    }
+    if (--entry.remaining == 0)
+        remember(id);
+}
+
+std::string CWallpaperLoader::status(TId id) const {
+    const auto it = m_requests.find(id);
+    if (it == m_requests.end())
+        return "unknown";
+    const auto& request = it->second;
+    if (request.superseded)
+        return "superseded";
+    if (request.remaining)
+        return "pending";
+    if (!request.failure.empty())
+        return "failed " + request.failure;
+    return request.all ? "applied" : "applied\n" + request.output + '\n' + request.path;
+}
+
+std::string CWallpaperLoader::dispatchReady(const TApply& apply) {
+    std::uint64_t counter  = 0;
+    ssize_t       readSize = 0;
+    do {
+        readSize = read(fd(), &counter, sizeof(counter));
+    } while (readSize < 0 && errno == EINTR);
+
+    std::optional<SResult> result;
+    {
+        const std::lock_guard lock{m_mutex};
+        result.swap(m_result);
+    }
+    m_ready.notify_one();
+    if (!result)
+        return {};
+
+    const auto& [id, output, remove] = result->job;
+    const auto latest                = m_latest.find(output);
+    if (latest == m_latest.end() || latest->second != id)
+        return {};
+
+    if (!result->loaded) {
+        auto error = std::move(result->loaded.error());
+        complete(id, output, error);
+        return error;
+    }
+    auto& image = *result->loaded;
+    auto  error = apply(output, image);
+    complete(id, output, error, image && error.empty() ? std::move(image->setting.path) : std::string{});
+    return error;
+}
+
+void CWallpaperLoader::run(std::stop_token stop) {
+    TId                                              lastId = 0;
+    std::expected<TWallpaperSelections, std::string> config;
+    while (!stop.stop_requested()) {
+        SJob job;
+        {
+            std::unique_lock lock{m_mutex};
+            if (!m_ready.wait(lock, stop, [this] { return !m_result && !m_jobs.empty(); }) || stop.stop_requested())
+                return;
+            const auto next = std::ranges::min_element(m_jobs, {}, [](const auto& item) { return item.second.id; });
+            job             = std::move(next->second);
+            m_jobs.erase(next);
+        }
+
+        TLoaded loaded;
+        try {
+            if (lastId != job.id) {
+                lastId = job.id;
+                try {
+                    config = readSelections(m_configPath());
+                } catch (const std::exception& e) { config = std::unexpected(e.what()); }
+            }
+            if (!config)
+                loaded = std::unexpected(config.error());
+            else if (const auto entry = config->find(job.output); entry != config->end()) {
+                if (auto image = decodeWallpaper(entry->second); image)
+                    loaded = std::move(*image);
+                else
+                    loaded = std::unexpected(job.output + ": " + image.error());
+            } else if (!job.removeIfMissing)
+                loaded = std::unexpected("no saved wallpaper for " + job.output);
+        } catch (const std::exception& e) { loaded = std::unexpected(e.what()); }
+
+        if (stop.stop_requested())
+            return;
+        {
+            const std::lock_guard lock{m_mutex};
+            m_result.emplace(std::move(job), std::move(loaded));
+        }
+        constexpr std::uint64_t WAKE    = 1;
+        ssize_t                 written = 0;
+        do {
+            written = write(fd(), &WAKE, sizeof(WAKE));
+        } while (written < 0 && errno == EINTR);
+    }
+}

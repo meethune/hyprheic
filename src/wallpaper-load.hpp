@@ -1,0 +1,89 @@
+#pragma once
+
+#include "wallpaper-config.hpp"
+
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <expected>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <vector>
+#include <hyprutils/os/FileDescriptor.hpp>
+
+namespace Hyprheic {
+    struct SDecodedWallpaper {
+        SWallpaperSelection       setting;
+        std::uint32_t             width  = 0;
+        std::uint32_t             height = 0;
+        std::uint32_t             stride = 0;
+        std::vector<std::uint8_t> rgba;
+    };
+
+    // The public API belongs to the compositor thread. The worker owns no compositor objects.
+    class CWallpaperLoader {
+      public:
+        using TConfigPath = std::function<std::filesystem::path()>;
+        using TApply      = std::function<std::string(const std::string&, std::optional<SDecodedWallpaper>&)>;
+
+        explicit CWallpaperLoader(TConfigPath configPath = selectionConfigPath);
+        ~CWallpaperLoader();
+
+        int         fd() const;
+        std::string command(std::string_view request, const std::vector<std::string>& connectedOutputs);
+        void        restore(const std::vector<std::string>& outputs);
+        void        removeOutput(const std::string& output);
+        // Call only on the owning thread. The callback returns empty after swapping and damaging,
+        // or a diagnostic without changing the current background. An empty image requests removal.
+        std::string dispatchReady(const TApply& apply);
+
+      private:
+        using TId     = std::uint64_t;
+        using TLoaded = std::expected<std::optional<SDecodedWallpaper>, std::string>;
+
+        struct SJob {
+            TId         id = 0;
+            std::string output;
+            bool        removeIfMissing = false;
+        };
+
+        struct SResult {
+            SJob    job;
+            TLoaded loaded;
+        };
+
+        struct SRequest {
+            std::size_t remaining  = 0;
+            bool        all        = false;
+            bool        superseded = false;
+            std::string failure;
+            std::string output;
+            std::string path;
+        };
+
+        static std::string             newGeneration();
+        std::string                    acknowledgment(TId id) const;
+        TId                            enqueue(const std::vector<std::string>& outputs, bool all, std::string error = {});
+        std::string                    status(TId id) const;
+        void                           complete(TId id, const std::string& output, std::string error = {}, std::string path = {}, bool superseded = false);
+        void                           remember(TId id);
+        void                           run(std::stop_token stop);
+
+        const std::string              m_generation = newGeneration();
+        TId                            m_lastId     = 0;
+        std::map<TId, SRequest>        m_requests;
+        std::deque<TId>                m_completed;
+        std::map<std::string, TId>     m_latest;
+
+        TConfigPath                    m_configPath;
+        Hyprutils::OS::CFileDescriptor m_event;
+        std::mutex                     m_mutex;
+        std::condition_variable_any    m_ready;
+        // At most one waiting job per connected output, plus one in-flight decode OR one ready image.
+        std::map<std::string, SJob> m_jobs;
+        std::optional<SResult>      m_result;
+        std::jthread                m_worker;
+    };
+}

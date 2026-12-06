@@ -15,6 +15,12 @@ if(NOT HYPRLAND_FOUND OR NOT LIBHEIF_FOUND)
     "and libheif development files. See the pkg-config errors above and README.md.")
 endif()
 
+pkg_check_modules(JSON_GLIB REQUIRED IMPORTED_TARGET json-glib-1.0>=1.10)
+add_library(wallpaper-config STATIC src/wallpaper-config.cpp)
+set_target_properties(wallpaper-config PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+target_compile_features(wallpaper-config PUBLIC cxx_std_26)
+target_link_libraries(wallpaper-config PUBLIC PkgConfig::JSON_GLIB)
+
 add_library(hyprheic MODULE src/main.cpp)
 set_target_properties(hyprheic PROPERTIES
   CXX_STANDARD 26
@@ -26,17 +32,22 @@ target_compile_definitions(hyprheic PRIVATE HYPRHEIC_VERSION="${PROJECT_VERSION}
 target_compile_options(hyprheic PRIVATE
   $<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>
   $<$<CXX_COMPILER_ID:Clang>:-Wno-return-type-c-linkage>)
-target_link_libraries(hyprheic PRIVATE PkgConfig::HYPRLAND PkgConfig::LIBHEIF)
+set(plugin_exports "${CMAKE_CURRENT_SOURCE_DIR}/src/plugin-exports.map")
+target_link_options(hyprheic PRIVATE "LINKER:--version-script=${plugin_exports}")
+set_property(TARGET hyprheic APPEND PROPERTY LINK_DEPENDS "${plugin_exports}")
+target_link_libraries(hyprheic PRIVATE PkgConfig::HYPRLAND PkgConfig::LIBHEIF wallpaper-config)
 
 install(TARGETS hyprheic LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}")
 install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}")
 
-if(BUILD_TESTING OR HYPRHEIC_BUILD_INSPECTOR OR HYPRHEIC_BUILD_SELECTOR)
-  add_library(heic-decoder STATIC src/heic-decoder.cpp)
-  set_target_properties(heic-decoder PROPERTIES CXX_EXTENSIONS OFF)
-  target_compile_features(heic-decoder PUBLIC cxx_std_26)
-  target_link_libraries(heic-decoder PRIVATE PkgConfig::LIBHEIF)
+add_library(heic-decoder STATIC src/heic-decoder.cpp)
+set_target_properties(heic-decoder PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+target_compile_features(heic-decoder PUBLIC cxx_std_26)
+target_link_libraries(heic-decoder PRIVATE PkgConfig::LIBHEIF)
+target_link_libraries(hyprheic PRIVATE heic-decoder)
+target_sources(hyprheic PRIVATE src/wallpaper-geometry.cpp src/wallpaper-load.cpp)
 
+if(BUILD_TESTING OR HYPRHEIC_BUILD_INSPECTOR OR HYPRHEIC_BUILD_SELECTOR)
   add_executable(heic-inspect src/heic-inspect.cpp)
   set_target_properties(heic-inspect PROPERTIES CXX_EXTENSIONS OFF)
   target_link_libraries(heic-inspect PRIVATE heic-decoder)
@@ -49,9 +60,8 @@ endif()
 if(HYPRHEIC_BUILD_SELECTOR)
   pkg_check_modules(GTK4 REQUIRED IMPORTED_TARGET gtk4)
   pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
-  pkg_check_modules(JSON_GLIB REQUIRED IMPORTED_TARGET json-glib-1.0>=1.10)
 
-  add_library(wallpaper-select STATIC src/wallpaper-select.cpp src/wallpaper-config.cpp)
+  add_library(wallpaper-select STATIC src/wallpaper-select.cpp)
   set_target_properties(wallpaper-select PROPERTIES CXX_EXTENSIONS OFF)
   target_compile_features(wallpaper-select PUBLIC cxx_std_26)
   target_include_directories(wallpaper-select PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -59,7 +69,7 @@ if(HYPRHEIC_BUILD_SELECTOR)
 
   add_executable(hyprheic-select src/hyprheic-select.cpp)
   set_target_properties(hyprheic-select PROPERTIES CXX_EXTENSIONS OFF)
-  target_link_libraries(hyprheic-select PRIVATE wallpaper-select PkgConfig::GTK4)
+  target_link_libraries(hyprheic-select PRIVATE wallpaper-select wallpaper-config PkgConfig::GTK4)
   add_dependencies(hyprheic-select heic-inspect)
   install(TARGETS hyprheic-select RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 endif()
@@ -78,11 +88,29 @@ if(BUILD_TESTING)
   target_compile_definitions(plugin-abi-guard PRIVATE "HYPRHEIC_TEST_PLUGIN_PATH=\"$<TARGET_FILE:hyprheic>\"")
   pkg_check_modules(HYPRUTILS REQUIRED IMPORTED_TARGET hyprutils)
   target_link_libraries(plugin-abi-guard PRIVATE PkgConfig::HYPRLAND PkgConfig::HYPRUTILS ${CMAKE_DL_LIBS})
-  # Export only the host functions the plugin needs; leave its own client hash alone.
+  # Expose the headless host stubs, but never interpose the module's client hash.
   target_link_options(plugin-abi-guard PRIVATE
     "LINKER:--export-dynamic-symbol=__hyprland_api_get_hash"
+    "LINKER:--export-dynamic-symbol=registerHyprCtlCommand"
+    "LINKER:--export-dynamic-symbol=unregisterHyprCtlCommand"
     "LINKER:--export-dynamic-symbol=_ZN3Log7CLoggerC[12]Ev"
-    "LINKER:--export-dynamic-symbol=_ZN10CHyprColorC[12]Effff")
+    "LINKER:--export-dynamic-symbol=_ZN3Log7CLogger3log*"
+    "LINKER:--export-dynamic-symbol=_ZN10CHyprColorC[12]E*"
+    "LINKER:--export-dynamic-symbol=_ZN3IPC7Socket19SResponseC[12]E*"
+    "LINKER:--export-dynamic-symbol=_ZN16NColorManagement12getPrimaries*"
+    "LINKER:--export-dynamic-symbol=_ZN16NColorManagement17CImageDescription4from*"
+    "LINKER:--export-dynamic-symbol=_ZN5Event3busEv"
+    "LINKER:--export-dynamic-symbol=_ZN5State12monitorStateEv"
+    "LINKER:--export-dynamic-symbol=_ZN6Render13IHyprRenderer13damageMonitor*"
+    "LINKER:--export-dynamic-symbol=_ZN6Render13IHyprRenderer14addPassElement*"
+    "LINKER:--export-dynamic-symbol=_ZN6Render2GL15CHyprOpenGLImpl14makeEGLCurrentEv"
+    "LINKER:--export-dynamic-symbol=_ZN7Monitor8CMonitor8isMirrorEv"
+    "LINKER:--export-dynamic-symbol=_ZN15CTexPassElementC[12]E*"
+    "LINKER:--export-dynamic-symbol=_ZN16CRectPassElementC[12]E*"
+    "LINKER:--export-dynamic-symbol=_ZTV15CTexPassElement"
+    "LINKER:--export-dynamic-symbol=_ZTV16CRectPassElement"
+    "LINKER:--export-dynamic-symbol=g_pCompositor"
+    "LINKER:--export-dynamic-symbol=_ZGV13g_pCompositor")
   add_dependencies(plugin-abi-guard hyprheic)
   add_test(NAME plugin-abi-match COMMAND plugin-abi-guard match)
   add_test(NAME plugin-abi-mismatch COMMAND plugin-abi-guard mismatch)
@@ -91,11 +119,29 @@ if(BUILD_TESTING)
   set_target_properties(heic-decoder-test PROPERTIES CXX_EXTENSIONS OFF)
   target_link_libraries(heic-decoder-test PRIVATE heic-decoder)
   set(fixtures "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+  add_executable(plugin-wallpaper-load-test tests/plugin-wallpaper-load.cpp src/wallpaper-load.cpp)
+  set_target_properties(plugin-wallpaper-load-test PROPERTIES CXX_EXTENSIONS OFF)
+  target_link_libraries(plugin-wallpaper-load-test PRIVATE heic-decoder wallpaper-config PkgConfig::HYPRUTILS)
+  foreach(mode IN ITEMS publication startup failure supersession unload fifo request-identity)
+    add_test(NAME plugin-wallpaper-${mode} COMMAND plugin-wallpaper-load-test "${mode}" "${fixtures}/primary.heic")
+    set_tests_properties(plugin-wallpaper-${mode} PROPERTIES TIMEOUT 15)
+  endforeach()
   add_test(NAME heic-primary COMMAND heic-decoder-test primary "${fixtures}/primary.heic")
   add_test(NAME heic-nclx COMMAND heic-decoder-test nclx "${fixtures}/plain.heic")
   add_test(NAME heic-no-profile COMMAND heic-decoder-test no-profile "${fixtures}/no-profile.heic")
   add_test(NAME heic-missing COMMAND heic-decoder-test invalid "${fixtures}/missing.heic")
   add_test(NAME heic-malformed COMMAND heic-decoder-test invalid "${fixtures}/README.md")
+  foreach(mode IN ITEMS frame-secondary frame-invalid)
+    add_test(NAME heic-${mode} COMMAND heic-decoder-test "${mode}" "${fixtures}/primary.heic")
+  endforeach()
+  foreach(mode IN ITEMS frame-order frame-tiled frame-unsupported)
+    add_test(NAME heic-${mode} COMMAND heic-decoder-test "${mode}" "${fixtures}/indexed.heic")
+  endforeach()
+  foreach(alpha IN ITEMS straight premultiplied)
+    add_test(NAME heic-wallpaper-${alpha}-alpha COMMAND heic-decoder-test "wallpaper-${alpha}-alpha" "${fixtures}/alpha-${alpha}.heic")
+  endforeach()
+  add_test(NAME heic-wallpaper-pixel-budget COMMAND heic-decoder-test wallpaper-pixel-budget "${fixtures}/indexed.heic")
+  add_test(NAME heic-wallpaper-context-pixel-budget COMMAND heic-decoder-test wallpaper-context-pixel-budget "${fixtures}/alpha-straight.heic")
 
   function(add_inspect_test mode input)
     add_test(NAME heic-inspect-${mode} COMMAND "${CMAKE_COMMAND}"
@@ -120,19 +166,29 @@ if(BUILD_TESTING)
 
   if(HYPRHEIC_BUILD_SELECTOR)
     add_executable(wallpaper-select-test tests/wallpaper-select.cpp)
-    add_executable(wallpaper-config-test tests/wallpaper-config.cpp)
-    set_target_properties(wallpaper-select-test wallpaper-config-test PROPERTIES CXX_EXTENSIONS OFF)
+    set_target_properties(wallpaper-select-test PROPERTIES CXX_EXTENSIONS OFF)
     target_link_libraries(wallpaper-select-test PRIVATE wallpaper-select)
-    target_link_libraries(wallpaper-config-test PRIVATE wallpaper-select)
     add_dependencies(wallpaper-select-test heic-inspect)
     add_test(NAME wallpaper-select COMMAND wallpaper-select-test "$<TARGET_FILE:heic-inspect>" "${fixtures}/primary.heic")
-    add_test(NAME wallpaper-config COMMAND wallpaper-config-test)
     add_executable(selector-no-display-test tests/selector-no-display.cpp)
     set_target_properties(selector-no-display-test PROPERTIES CXX_EXTENSIONS OFF)
     target_compile_features(selector-no-display-test PRIVATE cxx_std_23)
     target_link_libraries(selector-no-display-test PRIVATE PkgConfig::GIO)
     add_dependencies(selector-no-display-test hyprheic-select)
     add_test(NAME selector-no-display COMMAND selector-no-display-test "$<TARGET_FILE:hyprheic-select>" "${fixtures}/primary.heic")
-    set_tests_properties(wallpaper-select wallpaper-config selector-no-display PROPERTIES TIMEOUT 30)
+    set_tests_properties(wallpaper-select selector-no-display PROPERTIES TIMEOUT 30)
   endif()
+  add_executable(wallpaper-config-test tests/wallpaper-config.cpp)
+  set_target_properties(wallpaper-config-test PROPERTIES CXX_EXTENSIONS OFF)
+  target_link_libraries(wallpaper-config-test PRIVATE wallpaper-config)
+  add_test(NAME wallpaper-config COMMAND wallpaper-config-test)
+  set_tests_properties(wallpaper-config PROPERTIES TIMEOUT 30)
+  add_executable(wallpaper-geometry-test tests/wallpaper-geometry.cpp src/wallpaper-geometry.cpp)
+  set_target_properties(wallpaper-geometry-test PROPERTIES CXX_EXTENSIONS OFF)
+  target_compile_features(wallpaper-geometry-test PRIVATE cxx_std_26)
+  add_test(NAME wallpaper-geometry COMMAND wallpaper-geometry-test)
+  add_executable(wallpaper-outputs-test tests/wallpaper-outputs.cpp)
+  set_target_properties(wallpaper-outputs-test PROPERTIES CXX_EXTENSIONS OFF)
+  target_compile_features(wallpaper-outputs-test PRIVATE cxx_std_26)
+  add_test(NAME wallpaper-outputs COMMAND wallpaper-outputs-test)
 endif()
