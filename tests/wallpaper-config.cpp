@@ -1,0 +1,281 @@
+#include "../src/wallpaper-config.hpp"
+
+#include <json-glib/json-glib.h>
+
+#include <array>
+#include <cerrno>
+#include <csignal>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+using namespace std::string_view_literals;
+
+namespace fs = std::filesystem;
+
+static void require(bool condition, std::string_view message) {
+    if (!condition)
+        throw std::runtime_error(std::string{message});
+}
+
+class CTempDirectory {
+  public:
+    CTempDirectory() {
+        GError*                                                error = nullptr;
+        const std::unique_ptr<char, decltype(&g_free)>         path{g_dir_make_tmp("hyprheic-selection-XXXXXX", &error), g_free};
+        const std::unique_ptr<GError, decltype(&g_error_free)> diagnostic{error, g_error_free};
+        if (!path)
+            throw std::runtime_error(diagnostic->message);
+        directory = path.get();
+    }
+
+    ~CTempDirectory() {
+        std::error_code error;
+        fs::remove_all(directory, error);
+    }
+
+    fs::path directory;
+};
+
+using Selection = std::map<std::string, std::string>;
+
+static fs::path selectionPath(const fs::path& base) {
+    return base / "hypr/hyprheic/selection.json";
+}
+
+static void expectSelection(const fs::path& base, const Selection& expected) {
+    const auto                                                   path = selectionPath(base);
+    const std::unique_ptr<JsonParser, decltype(&g_object_unref)> parser{json_parser_new(), g_object_unref};
+    json_parser_set_strict(parser.get(), true);
+    GError*                                                error  = nullptr;
+    const auto                                             loaded = json_parser_load_from_file(parser.get(), path.c_str(), &error);
+    const std::unique_ptr<GError, decltype(&g_error_free)> diagnostic{error, g_error_free};
+    if (!loaded)
+        throw std::runtime_error("Cannot read test selection: " + std::string{diagnostic->message});
+
+    auto* root = json_parser_get_root(parser.get());
+    require(root && JSON_NODE_HOLDS_OBJECT(root), "Expected a JSON object");
+    auto* object = json_node_get_object(root);
+    require(json_object_get_size(object) == expected.size(), "Unexpected number of saved outputs");
+    for (const auto& [output, path] : expected) {
+        auto* member = json_object_get_member(object, output.c_str());
+        require(member && JSON_NODE_HOLDS_VALUE(member) && json_node_get_value_type(member) == G_TYPE_STRING, "Selection is missing or not a string: " + output);
+        require(path == json_node_get_string(member), "Wrong saved path for " + output);
+    }
+}
+
+static void testOverwrite(const fs::path& base) {
+    require(setenv("XDG_CONFIG_HOME", base.c_str(), 1) == 0, "Cannot set XDG_CONFIG_HOME");
+    constexpr auto FIRST = "/Pictures/../wallpapers//français: \"first\" \\u0000\x01.heic";
+    Hyprheic::saveSelection("DP-1", FIRST);
+    Hyprheic::saveSelection("DP-2", "/old.heic");
+    Hyprheic::saveSelection("DP-2", "/new\nwallpaper.heic");
+    expectSelection(base, {{"DP-1", FIRST}, {"DP-2", "/new\nwallpaper.heic"}});
+}
+
+static void testXdgFallback(const fs::path& home) {
+    const auto config = home / ".config";
+    require(unsetenv("XDG_CONFIG_HOME") == 0, "Cannot unset XDG_CONFIG_HOME");
+    Hyprheic::saveSelection("DP-1", "/default.heic");
+    expectSelection(config, {{"DP-1", "/default.heic"}});
+
+    require(setenv("XDG_CONFIG_HOME", "", 1) == 0, "Cannot set empty XDG_CONFIG_HOME");
+    Hyprheic::saveSelection("DP-1", "/empty-fallback.heic");
+    expectSelection(config, {{"DP-1", "/empty-fallback.heic"}});
+
+    require(setenv("XDG_CONFIG_HOME", "relative-config", 1) == 0, "Cannot set relative XDG_CONFIG_HOME");
+    Hyprheic::saveSelection("DP-2", "/relative-fallback.heic");
+    expectSelection(config, {{"DP-1", "/empty-fallback.heic"}, {"DP-2", "/relative-fallback.heic"}});
+    require(!fs::exists("relative-config"), "Relative XDG_CONFIG_HOME was used");
+}
+
+static void expectSaveError(std::string_view output, std::string_view path, std::string_view context) {
+    try {
+        Hyprheic::saveSelection(output, path);
+    } catch (const std::runtime_error&) { return; }
+    throw std::runtime_error("Unexpected save success: " + std::string{context});
+}
+
+static std::string readBytes(const fs::path& path) {
+    std::ifstream file{path, std::ios::binary};
+    require(file.is_open(), "Cannot read fixture " + path.string());
+    return {std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+}
+
+static void writeBytes(const fs::path& path, std::string_view bytes) {
+    std::ofstream file{path, std::ios::binary | std::ios::trunc};
+    file.exceptions(std::ios::failbit | std::ios::badbit);
+    file.write(bytes.data(), bytes.size());
+    file.close();
+}
+
+static void testInvalidInput(const fs::path& base) {
+    require(setenv("XDG_CONFIG_HOME", base.c_str(), 1) == 0, "Cannot set XDG_CONFIG_HOME");
+    Hyprheic::saveSelection("DP-1", "/old.heic");
+    const auto previous = readBytes(selectionPath(base));
+    expectSaveError("", "/new.heic", "empty output name");
+    expectSaveError("DP-1", "new.heic", "relative path");
+    expectSaveError("DP-1", "/invalid-\xff.heic", "non-UTF-8 path");
+    expectSaveError("DP-\xff", "/new.heic", "non-UTF-8 output name");
+    expectSaveError("DP-1", "/old.heic\0extra"sv, "embedded NUL in path");
+    expectSaveError("DP-1\0extra"sv, "/new.heic", "embedded NUL in output name");
+    require(readBytes(selectionPath(base)) == previous, "Invalid input changed the previous selection");
+}
+
+static void testMalformedConfig(const fs::path& base) {
+    require(setenv("XDG_CONFIG_HOME", base.c_str(), 1) == 0, "Cannot set XDG_CONFIG_HOME");
+    const auto file = selectionPath(base);
+    fs::create_directories(file.parent_path());
+    for (const auto bytes : {
+             "{"sv,
+             "[]"sv,
+             "{}/* comment */"sv,
+             "{\"DP-1\":\"/old\x01.heic\"}"sv,
+             R"({"DP-1":"/old.heic",})"sv,
+             R"({"DP-1":"/old.heic","DP-\u0031":"/other.heic"})"sv,
+             R"({"DP-1":"/old.heic","DP-2":null})"sv,
+             R"({"DP-1":"relative.heic"})"sv,
+             R"({"":"/old.heic"})"sv,
+             R"({"DP-1":"/old.heic\u0000extra"})"sv,
+             R"({"DP-1\u0000extra":"/old.heic"})"sv,
+             "{\"DP-1\":\"/old.heic\"}\0junk"sv,
+             "{\"DP-1\":\"/\xff.heic\"}"sv,
+         }) {
+        writeBytes(file, bytes);
+        expectSaveError("DP-1", "/new.heic", bytes);
+        require(readBytes(file) == bytes, "Malformed selection was changed");
+    }
+}
+
+static bool childSucceeded(pid_t child) {
+    int   status = 0;
+    pid_t result = -1;
+    do {
+        result = waitpid(child, &status, 0);
+    } while (result < 0 && errno == EINTR);
+    return result == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static void testConcurrentSaves(const fs::path& base) {
+    require(setenv("XDG_CONFIG_HOME", base.c_str(), 1) == 0, "Cannot set XDG_CONFIG_HOME");
+    Hyprheic::saveSelection("DP-original", "/original.heic");
+    Selection            expected{{"DP-original", "/original.heic"}};
+    std::array<pid_t, 8> children{};
+    for (std::size_t i = 0; i < children.size(); ++i)
+        expected.emplace("DP-" + std::to_string(i), "/final-" + std::to_string(i) + ".heic");
+
+    // Closing the last write end starts all children, without sleeps or pipe data.
+    int gate[2]{};
+    require(pipe(gate) == 0, "Cannot create the concurrency gate");
+    bool success = true;
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        children[i] = fork();
+        if (children[i] < 0) {
+            success = false;
+            break;
+        }
+        if (children[i] > 0)
+            continue;
+
+        close(gate[1]);
+        char    byte  = 0;
+        ssize_t count = -1;
+        do {
+            count = read(gate[0], &byte, 1);
+        } while (count < 0 && errno == EINTR);
+        close(gate[0]);
+        try {
+            require(count == 0, "Reading the concurrency gate failed");
+            const auto output = "DP-" + std::to_string(i);
+            for (int round = 0; round < 4; ++round)
+                Hyprheic::saveSelection(output, "/round-" + std::to_string(round) + ".heic");
+            Hyprheic::saveSelection(output, expected.at(output));
+            _exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Concurrent writer " << i << ": " << error.what() << '\n';
+            _exit(1);
+        }
+    }
+    close(gate[0]);
+    close(gate[1]);
+    for (const auto child : children) {
+        if (child > 0 && !childSucceeded(child))
+            success = false;
+    }
+    require(success, "A concurrent writer failed");
+    expectSelection(base, expected);
+}
+
+static void testUnreadableConfig(const fs::path& base) {
+    require(setenv("XDG_CONFIG_HOME", base.c_str(), 1) == 0, "Cannot set XDG_CONFIG_HOME");
+    const auto file = selectionPath(base);
+    fs::create_directories(file.parent_path());
+    // A dangling symlink must not be mistaken for a missing configuration file.
+    fs::create_symlink("missing.json", file);
+    expectSaveError("DP-1", "/new.heic", "dangling selection symlink");
+    require(fs::read_symlink(file) == "missing.json", "Save replaced a dangling symlink");
+    fs::remove(file);
+
+    // A FIFO isn't readable as a selection file even when running as root.
+    require(mkfifo(file.c_str(), 0600) == 0, "Cannot create unreadable selection fixture");
+    expectSaveError("DP-1", "/new.heic", "selection FIFO");
+    require(fs::is_fifo(fs::symlink_status(file)), "Save replaced the FIFO");
+}
+
+static void testWriteFailure(const fs::path& base) {
+    require(setenv("XDG_CONFIG_HOME", base.c_str(), 1) == 0, "Cannot set XDG_CONFIG_HOME");
+    Hyprheic::saveSelection("DP-1", "/old.heic");
+    const auto file     = selectionPath(base);
+    const auto previous = readBytes(file);
+
+    // Force a short write followed by EFBIG; root is subject to RLIMIT_FSIZE too.
+    const pid_t child = fork();
+    require(child >= 0, "Cannot fork write-failure test");
+    if (child == 0) {
+        try {
+            const rlimit limit{4, 4};
+            require(signal(SIGXFSZ, SIG_IGN) != SIG_ERR && setrlimit(RLIMIT_FSIZE, &limit) == 0, "Cannot limit fixture child writes");
+            expectSaveError("DP-1", "/new.heic", "staging write failed");
+            _exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Write-failure test: " << error.what() << '\n';
+            _exit(1);
+        }
+    }
+    require(childSucceeded(child), "Expected child to report a save error");
+    require(readBytes(file) == previous, "Write failure changed the previous selection");
+    require(!fs::exists(file.string() + ".tmp"), "Write failure left a partial staging file");
+    Hyprheic::saveSelection("DP-2", "/new.heic");
+    expectSelection(base, {{"DP-1", "/old.heic"}, {"DP-2", "/new.heic"}});
+}
+
+int main() {
+    try {
+        const CTempDirectory temp;
+        fs::current_path(temp.directory);
+        require(setenv("HOME", temp.directory.c_str(), 1) == 0, "Cannot set HOME");
+        testOverwrite(temp.directory / "xdg");
+        testXdgFallback(temp.directory);
+        testInvalidInput(temp.directory / "invalid-input");
+        testMalformedConfig(temp.directory / "malformed-config");
+        testConcurrentSaves(temp.directory / "concurrent");
+        testUnreadableConfig(temp.directory / "unreadable-config");
+        testWriteFailure(temp.directory / "write-failure");
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

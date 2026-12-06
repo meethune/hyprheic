@@ -18,6 +18,7 @@
           plugin = pkgs.hyprlandPlugins.mkHyprlandPlugin {
             pluginName = "hyprheic";
             version = "0.1.0";
+            outputs = [ "out" "tools" ];
             src = pkgs.lib.fileset.toSource {
               root = ./.;
               fileset = pkgs.lib.fileset.unions [
@@ -27,8 +28,11 @@
                 ./tests
               ];
             };
-            nativeBuildInputs = [ pkgs.cmake ];
-            buildInputs = [ pkgs.libheif ];
+            nativeBuildInputs = [ pkgs.cmake pkgs.wrapGAppsHook4 ];
+            nativeCheckInputs = [ pkgs.dbus ];
+            buildInputs = [ pkgs.libheif pkgs.glib pkgs.gtk4 pkgs.json-glib ];
+            cmakeFlags = [ "-DHYPRHEIC_BUILD_SELECTOR=ON" ];
+            dontWrapGApps = true;
             doCheck = true;
             checkPhase = ''
               runHook preCheck
@@ -37,6 +41,13 @@
             '';
             postInstall = ''
               test -f "$out/lib/libhyprheic.so"
+              mkdir -p "$tools/bin"
+              mv "$out/bin/heic-inspect" "$out/bin/hyprheic-select" "$tools/bin/"
+              rmdir "$out/bin"
+            '';
+            preFixup = ''
+              wrapGApp "$tools/bin/hyprheic-select" \
+                --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.hyprland ]}
             '';
             meta = {
               description = "Dynamic HEIF wallpaper plugin for Hyprland";
@@ -47,6 +58,7 @@
         {
           default = plugin;
           hyprheic = plugin;
+          hyprheic-tools = plugin.tools;
         }
       );
 
