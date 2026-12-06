@@ -18,7 +18,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure --no-tests=error
 ```
 
-CTest checks the exports in `build/libhyprheic.so`. Loading and unloading in a matching Hyprland session is a separate smoke test:
+CTest checks the plugin exports and exercises matching and mismatched ABI hashes without starting Hyprland. Loading and unloading in a matching Hyprland session is a separate smoke test:
 
 ```sh
 hyprctl plugin load "$PWD/build/libhyprheic.so"
@@ -40,7 +40,14 @@ Use the Clang compile database for analysis; the GCC build includes `-fno-gnu-un
 ## Packaging
 
 - **hyprpm (non-Nix):** `hyprpm.toml` uses the same CMake build with Unix Makefiles, so it requires `make`. Once the repository is committed and accessible to `hyprpm`, add it with `hyprpm add <repository-url>` and enable `hyprheic`. The compositor SDK and libheif development files must resolve through `pkg-config` in the build environment.
-- **Nix:** `flake.nix` provides a package and dev shell using the pinned Hyprland input and its toolchain, independently of `hyprpm`. From an untracked checkout use `nix build 'path:.#hyprheic'` or `nix develop 'path:.'`. The repository includes `flake.lock`; keep it with `flake.nix` and run `nix flake check --no-update-lock-file 'path:.'` to validate the locked inputs. If consuming this flake with a separately configured Hyprland input, make `hyprheic.inputs.hyprland` follow that input so that compositor and plugin use the same build.
+- **Nix:** The flake uses the Hyprland package and toolchain from its locked Nixpkgs, without the upstream Hyprland overlay. When consuming this flake from a NixOS flake that also uses Nixpkgs Hyprland, set `hyprheic.inputs.nixpkgs.follows = "nixpkgs"` to share the same input.
+
+```sh
+nix build --no-update-lock-file 'path:.#hyprheic'
+nix develop --no-update-lock-file 'path:.'
+```
+
+On `rednix`, dry-run the package build first by adding `--dry-run` to the `nix build` command. Proceed only if the plan builds `hyprheic` alone and fetches any missing dependencies prebuilt. If the lock and host move out of sync, check that the selected Hyprland package matches the installed compositor before using the plugin.
 
 The BSD 3-Clause [license](LICENSE) and build conventions follow [Hyprland](https://github.com/hyprwm/Hyprland) and [hyprland-plugins](https://github.com/hyprwm/hyprland-plugins).
 

@@ -1,23 +1,14 @@
 {
   description = "Dynamic HEIF wallpaper plugin for Hyprland";
 
-  inputs = {
-    hyprland.url = "github:hyprwm/Hyprland/11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947"; # v0.57.2
-    nixpkgs.follows = "hyprland/nixpkgs";
-    systems.follows = "hyprland/systems";
-  };
+  # Use the Nixpkgs Hyprland package, not the upstream Hyprland overlay.
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/dd3cfcafd3168dacca0c76edcb40f60247041ade";
 
   outputs =
-    { self, hyprland, nixpkgs, systems }:
+    { self, nixpkgs }:
     let
-      eachSystem = nixpkgs.lib.genAttrs (import systems);
-      pkgsFor = eachSystem (
-        system:
-        import nixpkgs {
-          localSystem.system = system;
-          overlays = [ hyprland.overlays.hyprland-packages ];
-        }
-      );
+      eachSystem = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ];
+      pkgsFor = nixpkgs.legacyPackages;
     in
     {
       packages = eachSystem (
