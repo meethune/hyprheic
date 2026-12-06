@@ -1,6 +1,6 @@
 # hyprheic
 
-hyprheic is a Hyprland plugin for dynamic HEIF wallpapers. The scaffold builds and has been verified to load and unload in a live Hyprland v0.57.2 session. HEIF decoding, wallpaper rendering, and automatic switching are not implemented yet.
+hyprheic is a Hyprland plugin for dynamic HEIF wallpapers. The scaffold builds and has been verified to load and unload in a live Hyprland v0.57.2 session. Primary-image HEIC decoding is available through a standalone developer tool; the plugin does not yet decode or render wallpapers or switch them automatically.
 
 ## Dependencies
 
@@ -39,6 +39,16 @@ clang-tidy-23 -p build-clang --checks='clang-analyzer-*' --warnings-as-errors='*
 ```
 
 Use the Clang compile database for analysis; the GCC build includes `-fno-gnu-unique`, which clang-tidy does not accept. Build the plugin you actually load with the toolchain used for your compositor.
+
+## Inspect a HEIC file
+
+With the default `BUILD_TESTING=ON` build above, run:
+
+```sh
+./build/heic-inspect images/Tech_Factory.heic
+```
+
+Substitute any local HEIC path. The tool decodes only the primary image to RGBA8 and prints its item ID, dimensions, row stride, source depth and alpha, color profiles, and metadata block types and sizes after closing the file. It does not print raw pixels or metadata, export an image, or need a running compositor. It is not installed with the plugin. The example file is local and optional; CTest uses the generated files in `tests/fixtures/`.
 
 ## Packaging
 

@@ -51,4 +51,43 @@ if(BUILD_TESTING)
   add_dependencies(plugin-abi-guard hyprheic)
   add_test(NAME plugin-abi-match COMMAND plugin-abi-guard match)
   add_test(NAME plugin-abi-mismatch COMMAND plugin-abi-guard mismatch)
+
+  add_library(heic-decoder STATIC src/heic-decoder.cpp)
+  set_target_properties(heic-decoder PROPERTIES CXX_EXTENSIONS OFF)
+  target_compile_features(heic-decoder PUBLIC cxx_std_26)
+  target_link_libraries(heic-decoder PRIVATE PkgConfig::LIBHEIF)
+
+  add_executable(heic-decoder-test tests/heic-decoder.cpp)
+  set_target_properties(heic-decoder-test PROPERTIES CXX_EXTENSIONS OFF)
+  target_link_libraries(heic-decoder-test PRIVATE heic-decoder)
+  set(fixtures "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+  add_test(NAME heic-primary COMMAND heic-decoder-test primary "${fixtures}/primary.heic")
+  add_test(NAME heic-nclx COMMAND heic-decoder-test nclx "${fixtures}/plain.heic")
+  add_test(NAME heic-no-profile COMMAND heic-decoder-test no-profile "${fixtures}/no-profile.heic")
+  add_test(NAME heic-missing COMMAND heic-decoder-test invalid "${fixtures}/missing.heic")
+  add_test(NAME heic-malformed COMMAND heic-decoder-test invalid "${fixtures}/README.md")
+
+  add_executable(heic-inspect src/heic-inspect.cpp)
+  set_target_properties(heic-inspect PROPERTIES CXX_EXTENSIONS OFF)
+  target_link_libraries(heic-inspect PRIVATE heic-decoder)
+  function(add_inspect_test mode input)
+    add_test(NAME heic-inspect-${mode} COMMAND "${CMAKE_COMMAND}"
+      "-DINSPECTOR=$<TARGET_FILE:heic-inspect>" "-DINPUT=${fixtures}/${input}" "-DMODE=${mode}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check-heic-inspect.cmake")
+  endfunction()
+  add_inspect_test(summary primary.heic)
+  add_inspect_test(missing missing.heic)
+  add_inspect_test(malformed README.md)
+  add_inspect_test(non-heic white.avif)
+  add_inspect_test(write-failure plain.heic)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(run-with-closed-stdout-pipe tests/run-with-closed-stdout-pipe.cpp)
+    target_compile_definitions(run-with-closed-stdout-pipe PRIVATE
+      "HYPRHEIC_TEST_INSPECTOR_PATH=\"$<TARGET_FILE:heic-inspect>\""
+      "HYPRHEIC_TEST_INSPECTOR_FIXTURE=\"${fixtures}/primary.heic\"")
+    add_dependencies(run-with-closed-stdout-pipe heic-inspect)
+    add_test(NAME heic-inspect-broken-pipe COMMAND "${CMAKE_COMMAND}"
+      "-DBROKEN_PIPE_RUNNER=$<TARGET_FILE:run-with-closed-stdout-pipe>" "-DMODE=broken-pipe"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check-heic-inspect.cmake")
+  endif()
 endif()
