@@ -35,12 +35,25 @@ Use the [Hyprland development conventions](https://raw.githubusercontent.com/hyp
 
 ```sh
 clang-format-23 --dry-run --Werror src/main.cpp
-cmake -G 'Unix Makefiles' -S . -B build-clang -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_COMPILER=clang++-23 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-clang-tidy-23 -p build-clang --checks='clang-analyzer-*' --warnings-as-errors='*' src/main.cpp
 ```
 
-Use the Clang compile database for analysis; the GCC build includes `-fno-gnu-unique`, which clang-tidy does not accept. Build the plugin you actually load with the toolchain used for your compositor.
+### Static analysis
+
+`.clang-tidy` follows [Hyprland's check and severity policy](https://github.com/hyprwm/Hyprland/blob/87a4d945eefd0f74bb06a9d3a1fc05aa4cee8ee3/.clang-tidy), with header diagnostics scoped to this project and the existing Clang Static Analyzer checks kept as errors. Run it separately from the build using matching LLVM 23 tools and a Clang compilation database:
+
+```sh
+cmake -G 'Unix Makefiles' -S . -B build-clang -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_COMPILER=clang++-23 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DBUILD_TESTING=ON -DHYPRHEIC_BUILD_SELECTOR=ON
+clang-tidy-23 -p build-clang --verify-config src/main.cpp
+run-clang-tidy-23 -p build-clang -clang-tidy-binary clang-tidy-23
+```
+
+This covers the plugin, both companion tools, and the C++ tests. Set `HYPRHEIC_BUILD_SELECTOR=OFF` if you don't have the GTK 4 and GIO development files; that omits the selector and its tests. To check a single file, run `clang-tidy-23 -p build-clang src/main.cpp`.
+
+The strict run reports existing findings and exits nonzero. To see the same checks while making only Static Analyzer warnings fatal, add `-warnings-as-errors='-*,clang-analyzer-*'` to `run-clang-tidy-23`. Compiler errors are still fatal.
+
+Use the Clang database only for analysis: the GCC build includes `-fno-gnu-unique`, which clang-tidy does not accept. Build the plugin you actually load with the toolchain used for your compositor.
 
 ## Inspect a HEIC file
 
