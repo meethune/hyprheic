@@ -184,8 +184,7 @@ namespace {
                 m_wallpapers.erase(output);
             });
             scheduleFadeTick();
-            if (!added.empty())
-                m_loader.restore(added);
+            m_loader.restore(added);
         }
 
         static int onReady(int, std::uint32_t, void* data) {

@@ -316,8 +316,9 @@ std::optional<SWallpaperDiagnostic> CWallpaperLoader::dispatchReady(const TApply
 }
 
 std::optional<SWallpaperDiagnostic> CWallpaperLoader::publish(SResult& result, const TApply& apply) {
-    const auto& [id, output, mode, adopted] = result.job;
-    const auto latest                       = m_latest.find(output);
+    const auto& output = result.job.output;
+    const auto  id     = result.job.id;
+    const auto  latest = m_latest.find(output);
     if (latest == m_latest.end() || latest->second != id)
         return {};
 
@@ -326,8 +327,8 @@ std::optional<SWallpaperDiagnostic> CWallpaperLoader::publish(SResult& result, c
         complete(id, output, diagnostic.detail);
         return diagnostic;
     }
-    auto& image                          = *result.loaded;
-    if (mode == eLoadMode::REFRESH && !image) {
+    auto& image = *result.loaded;
+    if (result.job.mode == eLoadMode::REFRESH && !image) {
         complete(id, output, {});
         return {};
     }
