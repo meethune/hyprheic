@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -24,6 +25,7 @@ namespace Hyprheic {
         eWallpaperScale    scale    = eWallpaperScale::ZOOM;
         std::size_t        frame    = 0;
         eWallpaperProgress progress = eWallpaperProgress::STATIC;
+        std::chrono::milliseconds fade{};
 
         bool operator==(const SWallpaperSelection&) const = default;
     };

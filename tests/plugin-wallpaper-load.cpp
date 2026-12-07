@@ -421,6 +421,80 @@ static void pendingUnloadAndBoundedStatus(const SFiles& files) {
     require(std::filesystem::exists(files.settings()), "unload removed the saved settings");
 }
 
+static void deferredReplacements(const SFiles& files) {
+    constexpr auto SEQUENTIAL = R"(,"progress":"sequential","frame":0,"fade":1000)";
+    files.write("{\"DP-1\":" + files.entry(SEQUENTIAL) + ",\"DP-2\":" + files.entry() + '}');
+    const auto cursor = [&] { return Hyprheic::readSelections(files.settings()).at("DP-1").frame; };
+    const auto defer  = [](const auto& output, const auto& image) -> SWallpaperApplyResult {
+        require(output == "DP-1" && image.has_value(), "unexpected fade candidate");
+        return {.error = {}, .deferred = true};
+    };
+    const auto notApplied = [](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("stale image was adopted"); };
+    {
+        Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
+        const auto                 stage = [&] {
+            const auto request = queue(loader, "hyprheic reload DP-1");
+            waitReady(loader);
+            require(!loader.dispatchReady(defer) && loader.command(request, {}) == "pending", "staged wallpaper was not pending");
+            return request;
+        };
+        const auto first = stage();
+        const auto other = queue(loader, "hyprheic reload DP-2");
+        waitReady(loader);
+        require(!loader.dispatchReady([](const auto& output, const auto& image) -> SWallpaperApplyResult {
+            require(output == "DP-2" && image.has_value(), "pending fade blocked the other output");
+            return {};
+        }) && loader.command(other, {}).starts_with("applied\n"),
+                "other output did not apply");
+        require(cursor() == 0, "deferred wallpaper advanced the cursor");
+
+        const auto newest = stage();
+        require(loader.command(first, {}) == "superseded", "newest result did not supersede the staged wallpaper");
+        const auto adopted = loader.resume("DP-1", [](const auto& output, const auto& image) -> SWallpaperApplyResult {
+            require(output == "DP-1", "resumed the wrong output");
+            expectFrame(image, 0);
+            return {};
+        });
+        require(!adopted, "resuming staged wallpaper failed");
+        const auto next = queue(loader, "hyprheic reload DP-1");
+        waitReady(loader);
+        require(!loader.dispatchReady(notApplied) && loader.command(newest, {}).starts_with("applied\n"), "adopted wallpaper did not complete after saving");
+        require(cursor() == 1, "adopted wallpaper did not save the next index");
+        waitReady(loader);
+        require(!loader.dispatchReady([](const auto&, const auto& image) -> SWallpaperApplyResult {
+            expectFrame(image, 1);
+            return {.error = {}, .deferred = true};
+        }) && loader.command(next, {}) == "pending",
+                "queued reload did not read the advanced cursor");
+
+        files.write("{");
+        const auto broken = queue(loader, "hyprheic reload DP-1");
+        waitReady(loader);
+        require(loader.dispatchReady(notApplied).has_value() && loader.command(broken, {}).starts_with("failed"), "broken replacement was not reported");
+        require(!loader.resume("DP-1", notApplied), "failed replacement left stale work");
+
+        files.write("{\"DP-1\":" + files.entry(SEQUENTIAL) + '}');
+        const auto beforeRemoval = stage();
+        files.write("{}");
+        const auto removal = queue(loader, "hyprheic reload", {"DP-1"});
+        waitReady(loader);
+        require(!loader.dispatchReady([](const auto&, const auto& image) -> SWallpaperApplyResult {
+            require(!image, "removal did not discard the staged image");
+            return {};
+        }) && loader.command(removal, {}) == "applied" &&
+                    loader.command(beforeRemoval, {}) == "superseded",
+                "removal did not replace staged work");
+        require(!loader.resume("DP-1", notApplied), "removed output retained staged work");
+
+        files.write("{\"DP-1\":" + files.entry(SEQUENTIAL) + '}');
+        const auto disconnected = stage();
+        loader.removeOutput("DP-1");
+        require(loader.command(disconnected, {}).starts_with("failed") && !loader.resume("DP-1", notApplied), "disconnect left a staged image");
+        stage();
+    }
+    require(cursor() == 0, "unload saved an unapplied staged image");
+}
+
 static void rejectFifo(const SFiles& files) {
     std::filesystem::remove(files.wallpaper());
     require(mkfifo(files.wallpaper().c_str(), 0600) == 0, "could not set up FIFO");
@@ -462,6 +536,8 @@ int main(int argc, char** argv) try {
         supersedeAndRemove(files);
     else if (mode == "unload")
         pendingUnloadAndBoundedStatus(files);
+    else if (mode == "deferred")
+        deferredReplacements(files);
     else if (mode == "fifo")
         rejectFifo(files);
     else

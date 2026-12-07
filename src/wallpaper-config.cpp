@@ -162,8 +162,18 @@ static Hyprheic::TWallpaperSelections parseSelections(JsonObject* object, const 
             const auto* scale = json_object_get_member(entry, "scale");
             auto*       frame = json_object_get_member(entry, "frame");
             auto*       progress = json_object_get_member(entry, "progress");
-            if (json_object_get_size(entry) != 1U + (scale != nullptr) + (frame != nullptr) + (progress != nullptr))
-                throw invalid("expected only path, scale, frame and progress");
+            auto*       fade     = json_object_get_member(entry, "fade");
+            if (json_object_get_size(entry) != 1U + (scale != nullptr) + (frame != nullptr) + (progress != nullptr) + (fade != nullptr))
+                throw invalid("expected only path, scale, frame, progress and fade");
+            if (fade) {
+                constexpr gint64 MAX_FADE_MS = 5000;
+                if (!JSON_NODE_HOLDS_VALUE(fade) || json_node_get_value_type(fade) != G_TYPE_INT64)
+                    throw invalid("fade must be an integer from 0 to 5000 milliseconds");
+                const auto duration = json_node_get_int(fade);
+                if (duration < 0 || duration > MAX_FADE_MS)
+                    throw invalid("fade must be an integer from 0 to 5000 milliseconds");
+                setting.fade = std::chrono::milliseconds{duration};
+            }
             if (scale) {
                 const char* name = asString(json_object_get_member(entry, "scale"));
                 if (!name || (std::string_view{name} != "zoom" && std::string_view{name} != "letterbox"))
@@ -337,6 +347,8 @@ void Hyprheic::saveSelection(std::string_view output, std::string_view path) {
     if (auto* old = json_object_get_member(outputs, name.c_str()); old && JSON_NODE_HOLDS_OBJECT(old)) {
         if (auto* mode = json_object_get_member(json_node_get_object(old), "progress"))
             json_object_set_member(entry, "progress", json_node_copy(mode));
+        if (auto* fade = json_object_get_member(json_node_get_object(old), "fade"))
+            json_object_set_member(entry, "fade", json_node_copy(fade));
     }
     json_object_set_object_member(outputs, name.c_str(), entry);
     writeSelection(selectionPath, root.get());

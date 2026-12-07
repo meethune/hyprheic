@@ -144,6 +144,7 @@ CWallpaperLoader::TId CWallpaperLoader::enqueue(const std::vector<std::string>& 
     {
         const std::scoped_lock lock{m_mutex};
         for (const auto& output : outputs) {
+            m_deferred.erase(output);
             if (const auto old = m_latest.find(output); old != m_latest.end())
                 complete(old->second, output, {}, {}, true);
             m_latest.emplace(output, id);
@@ -155,6 +156,7 @@ CWallpaperLoader::TId CWallpaperLoader::enqueue(const std::vector<std::string>& 
 }
 
 void CWallpaperLoader::removeOutput(const std::string& output) {
+    m_deferred.erase(output);
     if (const auto current = m_latest.find(output); current != m_latest.end())
         complete(current->second, output, "output disconnected before application");
     const std::scoped_lock lock{m_mutex};
@@ -199,6 +201,11 @@ std::string CWallpaperLoader::status(TId id) const {
     return request.all ? "applied" : "applied\n" + request.output + '\n' + request.path;
 }
 
+std::optional<SWallpaperDiagnostic> CWallpaperLoader::resume(const std::string& output, const TApply& apply) {
+    auto staged = m_deferred.extract(output);
+    return staged.empty() ? std::nullopt : publish(staged.mapped(), apply);
+}
+
 std::optional<SWallpaperDiagnostic> CWallpaperLoader::dispatchReady(const TApply& apply) {
     std::uint64_t counter  = 0;
     ssize_t       readSize = 0;
@@ -231,22 +238,32 @@ std::optional<SWallpaperDiagnostic> CWallpaperLoader::dispatchReady(const TApply
         m_ready.notify_one();
     };
     const std::unique_ptr<CWallpaperLoader, decltype(finishDispatch)> dispatch{this, finishDispatch};
-    const auto& [id, output, remove] = result->job;
+    return publish(*result, apply);
+}
+
+std::optional<SWallpaperDiagnostic> CWallpaperLoader::publish(SResult& result, const TApply& apply) {
+    const auto& [id, output, remove] = result.job;
     const auto latest                = m_latest.find(output);
     if (latest == m_latest.end() || latest->second != id)
         return {};
 
-    if (!result->loaded) {
-        auto diagnostic = std::move(result->loaded.error());
+    if (!result.loaded) {
+        auto diagnostic = std::move(result.loaded.error());
         complete(id, output, diagnostic.detail);
         return diagnostic;
     }
-    auto& image = *result->loaded;
-    auto [error, disconnected] = apply(output, image);
+    auto& image                          = *result.loaded;
+    auto [error, disconnected, deferred] = apply(output, image);
+    if (deferred && image && error.empty()) {
+        auto key = output;
+        m_deferred.insert_or_assign(std::move(key), std::move(result));
+        return {};
+    }
     if (image && error.empty() && image->followingFrame) {
         m_latest.erase(latest); // A new request cannot supersede a frame already applied.
         const std::scoped_lock lock{m_mutex};
-        m_advance.emplace(std::move(result->job), std::move(image->setting), *image->followingFrame);
+        m_advances.emplace_back(std::move(result.job), std::move(image->setting), *image->followingFrame, std::move(result.configPath));
+        m_ready.notify_one();
         return {};
     }
     complete(id, output, error, image && error.empty() ? std::move(image->setting.path) : std::string{});
@@ -264,11 +281,13 @@ void CWallpaperLoader::run(std::stop_token stop) {
         std::optional<SAdvance> advance;
         {
             std::unique_lock lock{m_mutex};
-            m_ready.wait(lock, stop, [this] { return !m_dispatching && (m_advance || (!m_result && !m_saved && !m_jobs.empty())); });
-            advance.swap(m_advance);
-            if (!advance && stop.stop_requested())
+            m_ready.wait(lock, stop, [this] { return !m_dispatching && !m_saved && !m_result && (!m_advances.empty() || !m_jobs.empty()); });
+            if (!m_advances.empty()) {
+                advance.emplace(std::move(m_advances.front()));
+                m_advances.pop_front();
+            } else if (stop.stop_requested())
                 return;
-            if (!advance) {
+            else {
                 const auto next = std::ranges::min_element(m_jobs, {}, [](const auto& item) { return item.second.id; });
                 job             = std::move(next->second);
                 m_jobs.erase(next);
@@ -277,10 +296,10 @@ void CWallpaperLoader::run(std::stop_token stop) {
         if (advance) {
             std::string diagnostic;
             try {
-                advanceFrame(configPath, advance->job.output, advance->setting, advance->frame);
+                advanceFrame(advance->configPath, advance->job.output, advance->setting, advance->frame);
             } catch (const std::exception& e) { diagnostic = "Wallpaper applied but could not save the next frame: " + std::string{e.what()}; }
             if (stop.stop_requested())
-                return;
+                continue;
             {
                 const std::scoped_lock lock{m_mutex};
                 m_saved.emplace(std::move(advance->job), std::move(advance->setting.path), std::move(diagnostic));
@@ -310,10 +329,10 @@ void CWallpaperLoader::run(std::stop_token stop) {
         } catch (const std::exception& e) { loaded = std::unexpected(SWallpaperDiagnostic{eWallpaperDiagnostic::LOAD, job.id, job.output, e.what()}); }
 
         if (stop.stop_requested())
-            return;
+            continue; // Discard the decode, but finish any adopted cursor saves.
         {
             const std::scoped_lock lock{m_mutex};
-            m_result.emplace(std::move(job), std::move(loaded));
+            m_result.emplace(std::move(job), std::move(loaded), configPath);
         }
         signalReady();
     }

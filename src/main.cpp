@@ -19,6 +19,7 @@
 #include <wayland-server-core.h>
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
@@ -88,12 +89,31 @@ namespace Hyprheic {
 namespace {
     using namespace Hyprheic;
 
+    // Hyprland rounds pass bounds to logical pixels before culling. Letterbox edges
+    // are in physical pixels and may not survive that round trip on scaled outputs.
+    template <typename TElement>
+    class CPhysicalPixelPassElement final : public TElement {
+      public:
+        using TElement::TElement;
+
+        std::optional<CBox> boundingBox(Render::CRenderContext&) override {
+            return std::nullopt;
+        }
+
+        CRegion opaqueRegion(Render::CRenderContext&) override {
+            return {};
+        }
+    };
+
     class CWallpaperPlugin {
       public:
         explicit CWallpaperPlugin(HANDLE handle) : m_handle(handle) {
             m_source.reset(wl_event_loop_add_fd(g_pCompositor->m_wlEventLoop, m_loader.fd(), WL_EVENT_READABLE, &onReady, this));
             if (!m_source)
                 throw std::runtime_error("hyprheic: could not watch wallpaper loader");
+            m_fadeTimer.reset(wl_event_loop_add_timer(g_pCompositor->m_wlEventLoop, &onFadeTick, this));
+            if (!m_fadeTimer)
+                throw std::runtime_error("hyprheic: could not create wallpaper fade timer");
 
             auto& events = Event::bus()->m_events;
             m_render     = events.render.stage.listen([this](const auto& event) { render(event); });
@@ -120,6 +140,7 @@ namespace {
         ~CWallpaperPlugin() {
             HyprlandAPI::unregisterHyprCtlCommand(m_handle, m_command);
             m_source.reset();
+            m_fadeTimer.reset();
             m_layout.reset();
             m_removed.reset();
             m_added.reset();
@@ -133,9 +154,22 @@ namespace {
         }
 
       private:
+        using TClock = std::chrono::steady_clock;
+
         struct SCachedWallpaper {
             SP<Render::ITexture> texture;
             eWallpaperScale      scale;
+        };
+
+        struct SFade {
+            SCachedWallpaper          outgoing;
+            TClock::time_point        start;
+            std::chrono::milliseconds duration;
+        };
+
+        struct SOutputWallpaper {
+            SCachedWallpaper     current;
+            std::optional<SFade> fade;
         };
 
         void reconcileOutputs(std::string_view removing = {}) {
@@ -147,6 +181,7 @@ namespace {
                 m_loader.removeOutput(output);
                 m_wallpapers.erase(output);
             });
+            scheduleFadeTick();
             if (!added.empty())
                 m_loader.restore(added);
         }
@@ -157,6 +192,54 @@ namespace {
             if (error)
                 self.report(*error);
             return 0;
+        }
+
+        static int onFadeTick(void* data) {
+            auto& self = *static_cast<CWallpaperPlugin*>(data);
+            self.tickFades();
+            return 0;
+        }
+
+        void scheduleFadeTick() {
+            using namespace std::chrono_literals;
+            constexpr auto REPAINT_INTERVAL = 16ms;
+            const auto     now              = TClock::now();
+            auto           delay            = 0ms;
+            for (const auto& [output, wallpaper] : m_wallpapers) {
+                if (!wallpaper.fade)
+                    continue;
+                const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(wallpaper.fade->start + wallpaper.fade->duration - now);
+                const auto next      = std::clamp(remaining, 1ms, REPAINT_INTERVAL);
+                delay                = delay == 0ms ? next : std::min(delay, next);
+            }
+            const auto nextTick = now + delay;
+            if (delay == 0ms) {
+                if (m_nextFadeTick)
+                    wl_event_source_timer_update(m_fadeTimer.get(), 0);
+                m_nextFadeTick.reset();
+            } else if (!m_nextFadeTick || nextTick < *m_nextFadeTick) {
+                wl_event_source_timer_update(m_fadeTimer.get(), static_cast<int>(delay.count()));
+                m_nextFadeTick = nextTick;
+            }
+        }
+
+        void tickFades() {
+            m_nextFadeTick.reset();
+            if (g_pCompositor->m_isShuttingDown)
+                return;
+            const auto now = TClock::now();
+            for (auto& [output, wallpaper] : m_wallpapers) {
+                if (!wallpaper.fade)
+                    continue;
+                if (const auto monitor = findOutput(output); monitor && g_pHyprRenderer)
+                    damageOutput(monitor);
+                if (now - wallpaper.fade->start < wallpaper.fade->duration)
+                    continue;
+                wallpaper.fade.reset();
+                if (const auto error = m_loader.resume(output, [this](const auto& name, auto& image) { return apply(name, image); }))
+                    report(*error);
+            }
+            scheduleFadeTick();
         }
 
         void report(const SWallpaperDiagnostic& diagnostic) {
@@ -189,12 +272,20 @@ namespace {
             if (!image) {
                 if (m_wallpapers.erase(output))
                     damageOutput(monitor);
+                scheduleFadeTick();
                 return {};
             }
+            const auto old = m_wallpapers.find(output);
+            if (old != m_wallpapers.end() && old->second.fade)
+                return {.error = {}, .deferred = true};
             auto texture = upload(*image);
             if (!texture)
                 return {output + ": " + texture.error()};
-            m_wallpapers.insert_or_assign(output, SCachedWallpaper{std::move(*texture), image->setting.scale});
+            SOutputWallpaper replacement{.current = {std::move(*texture), image->setting.scale}, .fade = {}};
+            if (old != m_wallpapers.end() && image->setting.fade > std::chrono::milliseconds::zero())
+                replacement.fade.emplace(std::move(old->second.current), TClock::now(), image->setting.fade);
+            m_wallpapers.insert_or_assign(output, std::move(replacement));
+            scheduleFadeTick();
             damageOutput(monitor);
             return {};
         }
@@ -206,33 +297,53 @@ namespace {
             if (entry == m_wallpapers.end())
                 return;
 
-            auto& ctx                    = event.context->get();
-            const auto& [texture, scale] = entry->second;
-            const auto output            = event.monitor->m_transformedSize;
-            const auto geometry          = wallpaperBox(texture->m_size.x, texture->m_size.y, output.x, output.y, scale);
-            if (geometry.width <= 0 || geometry.height <= 0)
+            auto& ctx                   = event.context->get();
+            const auto& [current, fade] = entry->second;
+            const auto size             = event.monitor->m_transformedSize;
+            const bool scaled           = event.monitor->m_scale != 1.F;
+            const auto opacity          = fade ? wallpaperOpacity(TClock::now() - fade->start, fade->duration) : 1.F;
+            if (fade && opacity < 1.F)
+                drawWallpaper(ctx, size, fade->outgoing, 1.F, scaled);
+            if (opacity > 0.F)
+                drawWallpaper(ctx, size, current, opacity, scaled);
+        }
+
+        static void drawWallpaper(Render::CRenderContext& ctx, const Vector2D& output, const SCachedWallpaper& cached, float opacity, bool scaled) {
+            const auto& [texture, scale] = cached;
+            const auto [image, bars]     = wallpaperLayout(texture->m_size.x, texture->m_size.y, output.x, output.y, scale);
+            if (image.width <= 0 || image.height <= 0)
                 return;
 
-            const CBox viewport{{}, output};
-            if (scale == eWallpaperScale::LETTERBOX) {
-                CRectPassElement::SRectData bars;
-                bars.box   = viewport;
-                bars.color = CHyprColor{0.F, 0.F, 0.F, 1.F};
-                Render::IHyprRenderer::addPassElement(ctx, makeUnique<CRectPassElement>(bars));
+            for (const auto& bar : bars) {
+                if (bar.width <= 0 || bar.height <= 0)
+                    continue;
+                CRectPassElement::SRectData rect;
+                rect.box   = {bar.x, bar.y, bar.width, bar.height};
+                rect.color = CHyprColor{0.F, 0.F, 0.F, opacity};
+                if (scaled)
+                    Render::IHyprRenderer::addPassElement(ctx, makeUnique<CPhysicalPixelPassElement<CRectPassElement>>(rect));
+                else
+                    Render::IHyprRenderer::addPassElement(ctx, makeUnique<CRectPassElement>(rect));
             }
 
             CTexPassElement::SRenderData wallpaper;
             wallpaper.tex        = texture;
-            wallpaper.box        = {geometry.x, geometry.y, geometry.width, geometry.height};
-            wallpaper.clipRegion = viewport;
-            Render::IHyprRenderer::addPassElement(ctx, makeUnique<CTexPassElement>(std::move(wallpaper)));
+            wallpaper.box        = {image.x, image.y, image.width, image.height};
+            wallpaper.a          = opacity;
+            wallpaper.clipRegion = CBox{{}, output};
+            if (scaled && scale == eWallpaperScale::LETTERBOX)
+                Render::IHyprRenderer::addPassElement(ctx, makeUnique<CPhysicalPixelPassElement<CTexPassElement>>(std::move(wallpaper)));
+            else
+                Render::IHyprRenderer::addPassElement(ctx, makeUnique<CTexPassElement>(std::move(wallpaper)));
         }
 
         HANDLE                                                                                                      m_handle;
-        std::map<std::string, SCachedWallpaper>                                                                     m_wallpapers;
+        std::map<std::string, SOutputWallpaper>                                                                     m_wallpapers;
         CWallpaperLoader                                                                                            m_loader;
         std::uint64_t                                                                                               m_lastConfigToast = 0;
         std::unique_ptr<wl_event_source, decltype([](wl_event_source* source) { wl_event_source_remove(source); })> m_source;
+        decltype(m_source)                                                                                          m_fadeTimer;
+        std::optional<TClock::time_point>                                                                           m_nextFadeTick;
         CHyprSignalListener                                                                                         m_render, m_added, m_removed, m_layout;
         TWallpaperOutputs                                                                                           m_activeOutputs;
         SP<IPC::Socket1::SCommand>                                                                                  m_command;

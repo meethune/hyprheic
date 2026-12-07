@@ -110,6 +110,18 @@ if(BUILD_TESTING)
     "LINKER:--export-dynamic-symbol=_ZN16CRectPassElementC[12]E*"
     "LINKER:--export-dynamic-symbol=_ZTV15CTexPassElement"
     "LINKER:--export-dynamic-symbol=_ZTV16CRectPassElement"
+    "LINKER:--export-dynamic-symbol=_ZTI15CTexPassElement"
+    "LINKER:--export-dynamic-symbol=_ZTI16CRectPassElement"
+    "LINKER:--export-dynamic-symbol=_ZN15CTexPassElement13needsLiveBlur*"
+    "LINKER:--export-dynamic-symbol=_ZN15CTexPassElement19needsPrecomputeBlur*"
+    "LINKER:--export-dynamic-symbol=_ZN15CTexPassElement7discard*"
+    "LINKER:--export-dynamic-symbol=_ZN16CRectPassElement13needsLiveBlur*"
+    "LINKER:--export-dynamic-symbol=_ZN16CRectPassElement19needsPrecomputeBlur*"
+    "LINKER:--export-dynamic-symbol=_ZN12IPassElement4draw*"
+    "LINKER:--export-dynamic-symbol=_ZN12IPassElement7discard*"
+    "LINKER:--export-dynamic-symbol=_ZN12IPassElement13undiscardable*"
+    "LINKER:--export-dynamic-symbol=_ZN12IPassElement18requiresFullDamage*"
+    "LINKER:--export-dynamic-symbol=_ZN12IPassElement21disableSimplification*"
     "LINKER:--export-dynamic-symbol=g_pCompositor"
     "LINKER:--export-dynamic-symbol=_ZGV13g_pCompositor")
   add_dependencies(plugin-abi-guard hyprheic)
@@ -123,7 +135,7 @@ if(BUILD_TESTING)
   add_executable(plugin-wallpaper-load-test tests/plugin-wallpaper-load.cpp src/wallpaper-load.cpp)
   set_target_properties(plugin-wallpaper-load-test PROPERTIES CXX_EXTENSIONS OFF)
   target_link_libraries(plugin-wallpaper-load-test PRIVATE heic-decoder wallpaper-config PkgConfig::HYPRUTILS)
-  foreach(mode IN ITEMS publication startup failure save-failure disconnect runtime-toasts supersession unload fifo request-identity static random sequential sequential-retention)
+  foreach(mode IN ITEMS publication startup failure save-failure disconnect runtime-toasts supersession unload deferred fifo request-identity static random sequential sequential-retention)
     add_test(NAME plugin-wallpaper-${mode} COMMAND plugin-wallpaper-load-test "${mode}" "${fixtures}/primary.heic")
     set_tests_properties(plugin-wallpaper-${mode} PROPERTIES TIMEOUT 15)
   endforeach()

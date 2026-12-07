@@ -83,7 +83,7 @@ A successful inspection saves the absolute path in `$XDG_CONFIG_HOME/hypr/hyprhe
 }
 ```
 
-Edit `scale` (`zoom` or `letterbox`), `frame`, and `progress` in the file; the chooser does not expose these options. Omitted values and legacy path-only strings default to `zoom`, frame `0`, and `static`. Selecting a new path retains the output's `scale` and `progress` and resets `frame` to `0`. Selecting the same path preserves its settings. Other outputs' choices are preserved. Cancellation or a failed save leaves the previous file unchanged. Before downgrading to a selector that only understands path strings, back up the current file and replace each settings object with its `path` value.
+Edit `scale` (`zoom` or `letterbox`), `frame`, `progress`, and `fade` in the file; the chooser does not expose these options. `fade` is an integer from `0` to `5000` milliseconds. Omitted values and legacy path-only strings default to `zoom`, frame `0`, `static`, and no fade (`0`). Selecting a new path retains the output's `scale`, `progress`, and `fade` and resets `frame` to `0`. Selecting the same path preserves its settings. Other outputs' choices are preserved. Cancellation or a failed save leaves the previous file unchanged. Before downgrading to a selector that only understands path strings, back up the current file and replace each settings object with its `path` value.
 
 ## Restore or reload wallpapers
 
@@ -101,6 +101,10 @@ hyprctl hyprheic status "$request_id"  # Use the entire token after "queued ".
 - `static` uses the configured `frame`, falling back to `0` for a missing or invalid index. It does not update the config.
 - `random` picks a random frame without updating the config. It can pick the same frame twice.
 - `sequential` starts at `0` when no index is saved. After applying the frame, it saves the next index in `frame`, wrapping to `0` after the last frame. Failed or superseded loads do not advance it.
+
+A positive `fade` blends an already displayed wallpaper into a new file or frame on that output. Each wallpaper keeps its scaling, and letterbox bars fade with the image. An output's first wallpaper, or a replacement with `fade: 0`, appears without a fade.
+
+If another replacement is ready while a fade is running, only the latest pending replacement can apply after the current fade. It stays `pending` until adopted, which can outlast the chooser's wait. `applied` and sequential frame saves do not wait for that replacement's own fade to finish.
 
 Edit `selection.json` between loads. Wait for pending reloads or startup restoration to finish before saving a manual edit; a text editor does not take the lock shared by the plugin and picker, so a concurrent save may be overwritten.
 

@@ -132,11 +132,16 @@ static void testSettings(const Fs::path& base) {
     require(setenv("XDG_CONFIG_HOME", base.c_str(), 1) == 0, "Cannot set XDG_CONFIG_HOME");
     const auto file = selectionPath(base);
     Fs::create_directories(file.parent_path());
-    writeBytes(file, R"({"DP-1":{"path":"/old.heic","scale":"letterbox","frame":2,"progress":"sequential"},"DP-2":"/legacy.heic","DP-3":{"path":"/defaults.heic"}})");
+    writeBytes(file,
+               R"({"DP-1":{"path":"/old.heic","scale":"letterbox","frame":2,"progress":"sequential","fade":5000},)"
+               R"("DP-2":"/legacy.heic","DP-3":{"path":"/defaults.heic"},"DP-4":{"path":"/cut.heic","fade":0}})");
     require(Hyprheic::selectionConfigPath() == file, "Reader and writer use different config paths");
     const auto entries = Hyprheic::readSelections(file);
-    require(entries.size() == 3, "Wrong number of loaded entries");
+    require(entries.size() == 4, "Wrong number of loaded entries");
     const auto& chosen = entries.at("DP-1");
+    require(chosen.fade == std::chrono::milliseconds{5000}, "Maximum fade was not loaded");
+    for (const auto output : {"DP-2", "DP-3", "DP-4"})
+        require(entries.at(output).fade == std::chrono::milliseconds::zero(), "Omitted or zero fade did not disable fading");
     require(chosen.path == "/old.heic" && chosen.scale == Hyprheic::eWallpaperScale::LETTERBOX && chosen.frame == 2 && chosen.progress == Hyprheic::eWallpaperProgress::SEQUENTIAL,
             "Explicit settings not loaded");
     for (const auto output : {"DP-2", "DP-3"}) {
@@ -148,12 +153,17 @@ static void testSettings(const Fs::path& base) {
     require(Hyprheic::readSelections(base / "missing.json").empty(), "A missing config is not an empty selection");
     Hyprheic::saveSelection("DP-1", "/old.heic");
     auto saved = readBytes(file);
+    require(saved.contains(R"("fade":5000)"), "Reselecting the same path lost fade");
     require(saved.contains(R"("scale":"letterbox","frame":2)") && saved.contains(R"("progress":"sequential")"), "Reselecting the same path changed its settings");
     require(saved.contains(R"("DP-2":"/legacy.heic")") && saved.contains(R"("DP-3":{"path":"/defaults.heic"})"), "Reselecting changed another output");
     Hyprheic::saveSelection("DP-1", "/new.heic");
     saved = readBytes(file);
+    require(saved.contains(R"("fade":5000)"), "Changing the path lost fade");
     require(saved.contains(R"("path":"/new.heic","scale":"letterbox","frame":0)") && saved.contains(R"("progress":"sequential")"),
             "Changing the path did not preserve scale and progress and reset frame");
+    Hyprheic::advanceFrame(file, "DP-1", Hyprheic::readSelections(file).at("DP-1"), 1);
+    const auto advanced = Hyprheic::readSelections(file).at("DP-1");
+    require(advanced.frame == 1 && advanced.fade == std::chrono::milliseconds{5000}, "Advancing the frame lost fade or did not save the new index");
 }
 
 static void testInvalidInput(const Fs::path& base) {
@@ -216,6 +226,12 @@ static void testMalformedConfig(const Fs::path& base) {
              R"({"DP-1":{"path":"/old.heic","scale":"stretch"}})"sv,
              R"({"DP-1":{"path":"/old.heic","scale":null}})"sv,
              R"({"DP-1":{"path":"/old.heic","progress":"invalid"}})"sv,
+             R"({"DP-1":{"path":"/old.heic","fade":-1}})"sv,
+             R"({"DP-1":{"path":"/old.heic","fade":5001}})"sv,
+             R"({"DP-1":{"path":"/old.heic","fade":1.0}})"sv,
+             R"({"DP-1":{"path":"/old.heic","fade":"10"}})"sv,
+             R"({"DP-1":{"path":"/old.heic","fade":true}})"sv,
+             R"({"DP-1":{"path":"/old.heic","fade":null}})"sv,
              R"({"DP-1":{"path":"/old.heic","p\u0061th":"/duplicate.heic"}})"sv,
              R"({"DP-1":{"path":"/old.heic","frame":{"x":1e9999,"\u0078":0}}})"sv,
              R"({"DP-1":"relative.heic"})"sv,

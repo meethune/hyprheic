@@ -42,6 +42,7 @@ namespace Hyprheic {
     struct SWallpaperApplyResult {
         std::string error;
         bool        disconnected = false;
+        bool        deferred     = false;
     };
 
     std::optional<std::string> wallpaperFailureToast(const SWallpaperDiagnostic& diagnostic, std::uint64_t& lastConfigToast);
@@ -60,9 +61,9 @@ namespace Hyprheic {
         std::string command(std::string_view request, const std::vector<std::string>& connectedOutputs);
         void        restore(const std::vector<std::string>& outputs);
         void        removeOutput(const std::string& output);
-        // Call only on the owning thread. The callback returns success after swapping and damaging,
-        // or a diagnostic without changing the current background. An empty image requests removal.
+        // The callback can defer a decoded image without publishing it. An empty image requests removal.
         std::optional<SWallpaperDiagnostic> dispatchReady(const TApply& apply);
+        std::optional<SWallpaperDiagnostic> resume(const std::string& output, const TApply& apply);
 
       private:
         using TId     = std::uint64_t;
@@ -77,12 +78,14 @@ namespace Hyprheic {
         struct SResult {
             SJob    job;
             TLoaded loaded;
+            std::filesystem::path configPath;
         };
 
         struct SAdvance {
             SJob                job;
             SWallpaperSelection setting;
             std::size_t         frame;
+            std::filesystem::path configPath;
         };
 
         struct SSaved {
@@ -106,6 +109,7 @@ namespace Hyprheic {
         std::string                    status(TId id) const;
         void                           complete(TId id, const std::string& output, std::string error = {}, std::string path = {}, bool superseded = false);
         void                           remember(TId id);
+        std::optional<SWallpaperDiagnostic> publish(SResult& result, const TApply& apply);
         void                           run(std::stop_token stop);
         void                           signalReady() const;
 
@@ -114,17 +118,18 @@ namespace Hyprheic {
         std::map<TId, SRequest>        m_requests;
         std::deque<TId>                m_completed;
         std::map<std::string, TId>     m_latest;
+        std::map<std::string, SResult>      m_deferred;
 
         TConfigPath                    m_configPath;
         TRandomFrame                   m_randomFrame;
         Hyprutils::OS::CFileDescriptor m_event;
         std::mutex                     m_mutex;
         std::condition_variable_any    m_ready;
-        // At most one waiting job per connected output, plus one in-flight decode OR one ready image.
+        // At most one queued job per output, plus one worker handoff and one deferred result per output.
         std::map<std::string, SJob> m_jobs;
         std::optional<SResult>      m_result;
         bool                        m_dispatching = false;
-        std::optional<SAdvance>     m_advance;
+        std::deque<SAdvance>        m_advances;
         std::optional<SSaved>       m_saved;
         std::jthread                m_worker;
     };
