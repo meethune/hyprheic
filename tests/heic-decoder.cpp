@@ -90,15 +90,21 @@ int main(int argc, char** argv) {
             require(image.info().imageCount == 2 && image.info().iccProfile.empty() && image.info().metadata.empty(), "expected secondary image source info");
             return 0;
         }
-        if (mode == "appearance" || mode == "appearance-ambiguous") {
+        if (mode == "appearance" || mode == "appearance-ambiguous" || mode == "appearance-h24-ap") {
             const auto light = Hyprheic::decodeHeicWallpaperForAppearance(argv[2], false);
             const auto dark  = Hyprheic::decodeHeicWallpaperForAppearance(argv[2], true);
-            require(light && dark && !light->rgba.empty() && !dark->rgba.empty(), "appearance did not decode a still");
-            if (mode == "appearance")
-                require(light->publicFrame == 1 && light->rgba.front() == 255, "authored light index zero did not resolve to public frame one");
-            else
+            if (!light || !dark || light->rgba.empty() || dark->rgba.empty())
+                throw std::runtime_error("appearance did not decode a still");
+            if (mode == "appearance-ambiguous")
                 require(light->publicFrame == 0 && light->rgba.front() == 0, "ambiguous appearance should fall back to public frame zero");
+            else
+                require(light->publicFrame == 1 && light->rgba.front() == 255, "authored light index zero did not resolve to public frame one");
             require(dark->publicFrame == 0 && dark->rgba.front() == 0, "dark should select the black primary");
+            if (mode == "appearance-h24-ap") {
+                require(light->selectedId == 1 && dark->selectedId == 2, "appearance did not preserve the selected HEIC item IDs");
+                const auto timed = Hyprheic::decodeHeicWallpaperAtTime(argv[2], std::chrono::seconds::zero());
+                require(!timed && timed.error() == "Read h24 schedule: invalid timetable size", "appearance metadata must not become a timetable");
+            }
             return 0;
         }
         if (mode == "h24-frame-order") {

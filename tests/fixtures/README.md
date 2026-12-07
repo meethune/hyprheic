@@ -52,3 +52,5 @@ heif-enc -L -p x265:pools=none -p x265:frame-threads=1 --premultiplied-alpha -o 
 ```
 
 `appearance-apr.heic` and `appearance-reordered.heic` derive from `h24-nonfirst.heic` and `h24-reordered.heic`, respectively. Replace the Apple XMP `h24` attribute with the same-length `apr` name and a base64 binary plist with `l: 0` and `d: 1`; pad the new base64 with ASCII spaces to retain the original XMP and box lengths. Public frame `0` remains the black primary. Light should select white public frame `1` only where authored order is unambiguous.
+
+`appearance-h24-ap.heic` keeps the `h24` attribute in `h24-nonfirst.heic` but replaces its value with base64 of `plistlib.dumps({'ap': {'d': 1, 'l': 0}}, fmt=plistlib.FMT_BINARY)`, right-padded with ASCII spaces to the original length. The light and dark mappings are usable, but time mode rejects the missing `ti` timetable.

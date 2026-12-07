@@ -251,47 +251,63 @@ namespace {
         return order;
     }
 
+    std::optional<std::vector<heif_item_id>> sortedStillIds(heif_context* context, int imageCount) {
+        // libheif excludes thumbnails, auxiliary images and grid inputs.
+        std::vector<heif_item_id> ids(static_cast<std::size_t>(imageCount));
+        if (heif_context_get_list_of_top_level_image_IDs(context, ids.data(), imageCount) != imageCount)
+            return std::nullopt;
+        std::ranges::sort(ids);
+        return ids;
+    }
+
+    bool removePrimaryStill(std::vector<heif_item_id>& ids, heif_item_id primaryId) {
+        const auto primary = std::ranges::find(ids, primaryId);
+        if (primary == ids.end())
+            return false;
+        ids.erase(primary);
+        return true;
+    }
+
     Hyprheic::TH24Result readContainerSchedule(heif_context* context, SHeicFile& file, std::span<const Hyprheic::SMetadataBlock> metadata, int imageCount) {
         if (std::ranges::none_of(metadata, [](const auto& block) { return block.contentType == "application/rdf+xml"; }))
             return {};
-        std::vector<heif_item_id> imageIds(static_cast<std::size_t>(imageCount));
-        if (heif_context_get_list_of_top_level_image_IDs(context, imageIds.data(), imageCount) != imageCount)
+        const auto ids = sortedStillIds(context, imageCount);
+        if (!ids)
             return std::unexpected("incomplete top-level image list");
-        // Accept h24 indices only where item-info order and numeric order agree. libheif
-        // supplies the still IDs, excluding auxiliary images and grid inputs.
-        std::ranges::sort(imageIds);
-        auto schedule = Hyprheic::readH24Schedule(metadata, imageIds);
+        // Accept h24 indices only where item-info order and numeric order agree.
+        auto schedule = Hyprheic::readH24Schedule(metadata, *ids);
         if (schedule && *schedule) {
-            if (const auto order = checkAuthoredOrder(file, imageIds); !order)
+            if (const auto order = checkAuthoredOrder(file, *ids); !order)
                 return std::unexpected(order.error());
         }
         return schedule;
     }
 
-    std::size_t appearanceFrame(heif_context* context, SHeicFile& file, int imageCount, bool dark) {
+    struct SAppearanceFrame {
+        std::size_t  publicFrame;
+        heif_item_id itemId;
+    };
+
+    std::optional<SAppearanceFrame> appearanceFrame(heif_context* context, SHeicFile& file, int imageCount, bool dark) {
         heif_image_handle* raw   = nullptr;
         const auto         error = heif_context_get_primary_image_handle(context, &raw);
         const TImageHandle primary{raw, heif_image_handle_release};
         if (error.code != heif_error_Ok || !primary)
-            return 0;
+            return std::nullopt;
         const auto metadata = readMetadata(primary.get(), MAX_METADATA_BYTES, true);
         if (!metadata || metadata->empty())
-            return 0;
-        std::vector<heif_item_id> ids(static_cast<std::size_t>(imageCount));
-        if (heif_context_get_list_of_top_level_image_IDs(context, ids.data(), imageCount) != imageCount)
-            return 0;
-        std::ranges::sort(ids);
-        const auto item = Hyprheic::readAppearanceItem(*metadata, ids, dark);
-        if (!item || !checkAuthoredOrder(file, ids))
-            return 0;
+            return std::nullopt;
+        auto ids = sortedStillIds(context, imageCount);
+        if (!ids)
+            return std::nullopt;
+        const auto item = Hyprheic::readAppearanceItem(*metadata, *ids, dark);
+        if (!item || !checkAuthoredOrder(file, *ids))
+            return std::nullopt;
         const auto primaryId = heif_image_handle_get_item_id(primary.get());
-        if (*item == primaryId)
-            return 0;
-        const auto primaryPosition = std::ranges::find(ids, primaryId);
-        if (primaryPosition == ids.end())
-            return 0;
-        ids.erase(primaryPosition);
-        return static_cast<std::size_t>(std::ranges::find(ids, *item) - ids.begin()) + 1;
+        if (*item == primaryId || !removePrimaryStill(*ids, primaryId))
+            return std::nullopt;
+        const auto frame = static_cast<std::size_t>(std::ranges::find(*ids, *item) - ids->begin()) + 1;
+        return SAppearanceFrame{frame, *item};
     }
 }
 
@@ -368,8 +384,9 @@ namespace Hyprheic {
         const auto imageCount = heif_context_get_number_of_top_level_images(context.get());
         if (imageCount <= 0)
             return std::unexpected("Find primary HEIC image: invalid image count");
-        const auto   frame     = localTime ? 0 : dark ? appearanceFrame(context.get(), file, imageCount, *dark) : selectFrame(static_cast<std::size_t>(imageCount));
-        const auto   imageName = localTime ? "h24 HEIC still" : (frame == 0 ? "primary HEIC image" : "HEIC frame " + std::to_string(frame));
+        const auto   appearance = !localTime && dark ? appearanceFrame(context.get(), file, imageCount, *dark) : std::nullopt;
+        const auto   frame      = localTime || dark ? (appearance ? appearance->publicFrame : 0) : selectFrame(static_cast<std::size_t>(imageCount));
+        const auto   imageName  = localTime ? "h24 HEIC still" : (frame == 0 ? "primary HEIC image" : "HEIC frame " + std::to_string(frame));
 
         heif_item_id selectedId = 0;
         heif_item_id primaryId  = 0;
@@ -401,16 +418,16 @@ namespace Hyprheic {
             if (const auto error = heif_context_get_primary_image_ID(context.get(), &primaryId); error.code != heif_error_Ok)
                 return failure("Find " + imageName + " (could not identify the primary item)", error);
 
-            // libheif supplies stills only, excluding thumbnails, auxiliary images and grid inputs.
-            std::vector<heif_item_id> ids(static_cast<std::size_t>(imageCount));
-            if (heif_context_get_list_of_top_level_image_IDs(context.get(), ids.data(), imageCount) != imageCount)
-                return std::unexpected("Find " + imageName + ": incomplete top-level image list");
-            const auto primary = std::ranges::find(ids, primaryId);
-            if (primary == ids.end())
-                return std::unexpected("Find " + imageName + ": primary item is not in the top-level image list");
-            ids.erase(primary);
-            std::ranges::sort(ids);
-            selectedId = ids[frame - 1];
+            if (appearance)
+                selectedId = appearance->itemId;
+            else {
+                auto ids = sortedStillIds(context.get(), imageCount);
+                if (!ids)
+                    return std::unexpected("Find " + imageName + ": incomplete top-level image list");
+                if (!removePrimaryStill(*ids, primaryId))
+                    return std::unexpected("Find " + imageName + ": primary item is not in the top-level image list");
+                selectedId = (*ids)[frame - 1];
+            }
         }
 
         heif_image_handle* rawHandle = nullptr;
