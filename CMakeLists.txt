@@ -44,6 +44,10 @@ set_target_properties(wallpaper-config PROPERTIES CXX_EXTENSIONS OFF POSITION_IN
 target_compile_features(wallpaper-config PUBLIC cxx_std_26)
 target_link_libraries(wallpaper-config PUBLIC PkgConfig::JSON_GLIB)
 
+add_library(wallpaper-ipc STATIC src/wallpaper-ipc.cpp)
+set_target_properties(wallpaper-ipc PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
+target_compile_features(wallpaper-ipc PUBLIC cxx_std_26)
+
 add_library(hyprheic MODULE src/main.cpp)
 set_target_properties(hyprheic PROPERTIES
   CXX_STANDARD 26
@@ -58,7 +62,7 @@ target_compile_options(hyprheic PRIVATE
 set(plugin_exports "${CMAKE_CURRENT_SOURCE_DIR}/src/plugin-exports.map")
 target_link_options(hyprheic PRIVATE "LINKER:--version-script=${plugin_exports}")
 set_property(TARGET hyprheic APPEND PROPERTY LINK_DEPENDS "${plugin_exports}")
-target_link_libraries(hyprheic PRIVATE PkgConfig::HYPRLAND wallpaper-config)
+target_link_libraries(hyprheic PRIVATE PkgConfig::HYPRLAND wallpaper-config wallpaper-ipc)
 
 install(TARGETS hyprheic LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}")
 install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}")
@@ -95,7 +99,7 @@ if(HYPRHEIC_BUILD_SELECTOR)
   add_library(wallpaper-select STATIC src/wallpaper-select.cpp)
   set_target_properties(wallpaper-select PROPERTIES CXX_EXTENSIONS OFF)
   target_compile_features(wallpaper-select PUBLIC cxx_std_26)
-  target_link_libraries(wallpaper-select PUBLIC PkgConfig::GIO PkgConfig::JSON_GLIB)
+  target_link_libraries(wallpaper-select PUBLIC PkgConfig::GIO PkgConfig::JSON_GLIB PRIVATE wallpaper-ipc)
 
   add_executable(hyprheic-select src/hyprheic-select.cpp)
   set_target_properties(hyprheic-select PROPERTIES CXX_EXTENSIONS OFF)
@@ -184,7 +188,7 @@ if(BUILD_TESTING)
   set(fixtures "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
   add_executable(plugin-wallpaper-load-test tests/plugin-wallpaper-load.cpp src/wallpaper-load.cpp)
   set_target_properties(plugin-wallpaper-load-test PROPERTIES CXX_EXTENSIONS OFF)
-  target_link_libraries(plugin-wallpaper-load-test PRIVATE heic-decoder wallpaper-config desktop-appearance PkgConfig::HYPRUTILS)
+  target_link_libraries(plugin-wallpaper-load-test PRIVATE heic-decoder wallpaper-config wallpaper-ipc desktop-appearance PkgConfig::HYPRUTILS)
   add_executable(desktop-appearance-test tests/desktop-appearance.cpp)
   set_target_properties(desktop-appearance-test PROPERTIES CXX_EXTENSIONS OFF)
   target_link_libraries(desktop-appearance-test PRIVATE desktop-appearance PkgConfig::GIO)

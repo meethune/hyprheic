@@ -1,11 +1,11 @@
 #include "wallpaper-load.hpp"
 #include "desktop-appearance.hpp"
 #include "heic-decoder.hpp"
+#include "wallpaper-ipc.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cerrno>
-#include <charconv>
 #include <ctime>
 #include <format>
 #include <limits>
@@ -160,12 +160,8 @@ std::string CWallpaperLoader::command(std::string_view request, const std::vecto
         const auto delimiter = token.find(':');
         if (delimiter == std::string_view::npos || token.substr(0, delimiter) != m_generation)
             return "unknown";
-        const auto arg = token.substr(delimiter + 1);
-        if (arg.empty() || arg.front() == '0')
-            return "unknown";
-        TId id                  = 0;
-        const auto [end, error] = std::from_chars(arg.data(), arg.data() + arg.size(), id);
-        return error == std::errc{} && end == arg.data() + arg.size() && id > 0 ? status(id) : "unknown";
+        const auto id = parseRequestSequence(token.substr(delimiter + 1));
+        return id ? status(*id) : "unknown";
     }
     if (request == "hyprheic status")
         return "unknown";
@@ -175,7 +171,7 @@ std::string CWallpaperLoader::command(std::string_view request, const std::vecto
         return m_pendingRefresh ? "busy" : acknowledgment(enqueue(connectedOutputs, eLoadMode::REFRESH));
     if (request.starts_with("hyprheic reload ")) {
         const auto output = request.substr(std::string_view{"hyprheic reload "}.size());
-        if (output.empty() || output.find_first_of("/ \t\r\n\v\f") != std::string_view::npos || output.contains('\0'))
+        if (!validReloadOutput(output))
             return "failed expected a single output name";
         if (std::ranges::find(connectedOutputs, output) == connectedOutputs.end())
             return acknowledgment(enqueue({}, eLoadMode::SINGLE, "output is not connected"));

@@ -88,7 +88,7 @@ static void testInspection(const std::string& self, const std::string& inspector
     const std::string              instance           = "commit_123456_7890";
     const std::vector<std::string> expectedFocusArgs  = {"hyprctl", "-i", instance, "-j", "monitors"};
     const std::vector<std::string> expectedReloadArgs = {"hyprctl", "-i", instance, "hyprheic", "reload DP-2"};
-    const std::vector<std::string> expectedStatusArgs = {"hyprctl", "-i", instance, "hyprheic", "status", std::string{GENERATION} + ":123"};
+    std::vector<std::string>       expectedStatusArgs = {"hyprctl", "-i", instance, "hyprheic", "status", std::string{GENERATION} + ":123"};
     std::string                    candidate          = valid;
     std::string                    focus              = "DP-2";
     std::string                    summary;
@@ -161,10 +161,16 @@ static void testInspection(const std::string& self, const std::string& inspector
         reloadReply = invalidAck;
         checkOutcome("Application unavailable: unexpected reload acknowledgment.", false);
     }
-    for (const auto* invalidSequence : {"", "0", "01", "-123", "123 extra", "123\n", "18446744073709551616"}) {
+    for (const auto* invalidSequence : {"", "0", "01", "+1", "-123", "123 extra", "123\n", "18446744073709551616"}) {
         reloadReply = std::string{"queued "} + GENERATION + ':' + invalidSequence + '\n';
         checkOutcome("Application unavailable: unexpected reload acknowledgment.", false);
     }
+    const auto normalToken    = expectedStatusArgs.back();
+    expectedStatusArgs.back() = std::string{GENERATION} + ":18446744073709551615";
+    reloadReply               = "queued " + expectedStatusArgs.back() + '\n';
+    statusReply               = "applied\nDP-2\n" + valid + '\n';
+    checkOutcome("Applied wallpaper on DP-2.", true);
+    expectedStatusArgs.back() = normalToken;
     reloadReply = "queued " + expectedStatusArgs.back() + '\n';
     statusReply = "failed Could not upload texture.\n";
     checkOutcome("Application failed: Could not upload texture.", true);

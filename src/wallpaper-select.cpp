@@ -1,9 +1,8 @@
 #include "wallpaper-select.hpp"
+#include "wallpaper-ipc.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <chrono>
-#include <cstdint>
 #include <filesystem>
 #include <gio/gio.h>
 #include <json-glib/json-glib.h>
@@ -258,16 +257,7 @@ static bool validRequestToken(std::string_view token) {
         token.substr(0, GENERATION_LENGTH).find_first_not_of("0123456789abcdef") != std::string_view::npos)
         return false;
 
-    const auto seq = token.substr(GENERATION_LENGTH + 1);
-    if (seq.front() == '0')
-        return false;
-    std::uint64_t number  = 0;
-    const auto [end, err] = std::from_chars(seq.data(), seq.data() + seq.size(), number);
-    return err == std::errc{} && end == seq.data() + seq.size() && number != 0;
-}
-
-static bool validReloadOutput(std::string_view output) {
-    return !output.empty() && output.find_first_of("/ \t\r\n\v\f") == std::string_view::npos && !output.contains('\0');
+    return Hyprheic::parseRequestSequence(token.substr(GENERATION_LENGTH + 1)).has_value();
 }
 
 static std::string requestApplication(const Hyprheic::TRunCommand& run, const std::string& instance, const std::string& output, std::string_view path) {
@@ -277,7 +267,7 @@ static std::string requestApplication(const Hyprheic::TRunCommand& run, const st
     constexpr auto FAILED            = std::string_view("failed ");
     constexpr auto PLUGIN_NOT_LOADED = "Application unavailable: the Hyprheic plugin is not loaded.";
 
-    if (!validReloadOutput(output))
+    if (!Hyprheic::validReloadOutput(output))
         return "Application failed: the output name cannot be sent to Hyprheic.";
 
     const auto deadline = std::chrono::steady_clock::now() + 2s;
@@ -320,7 +310,7 @@ static std::string requestApplication(const Hyprheic::TRunCommand& run, const st
                 return INVALID_STATUS;
             const auto appliedOutput = payload.substr(0, newline);
             const auto appliedPath   = payload.substr(newline + 1);
-            if (!validReloadOutput(appliedOutput) || !appliedPath.starts_with('/') || appliedPath.contains('\0'))
+            if (!Hyprheic::validReloadOutput(appliedOutput) || !appliedPath.starts_with('/') || appliedPath.contains('\0'))
                 return INVALID_STATUS;
             if (appliedOutput != output)
                 return "Application failed: Hyprheic reported a different output.";

@@ -32,6 +32,7 @@ run_case() {
 }
 
 run_case success 0 'scheduled refresh completed'
+run_case success 0 'scheduled refresh completed' TEST_TOKEN="${TEST_TOKEN%:*}:18446744073709551615"
 archive_signature=unknown_1234567890_123
 run_case success 0 'scheduled refresh completed' HYPRHEIC_INSTANCE_SIGNATURE="$archive_signature" TEST_SIGNATURE="$archive_signature"
 run_case unset 1 'no Hyprland instance selected' HYPRHEIC_INSTANCE_SIGNATURE=

@@ -258,6 +258,10 @@ static void appearanceSeed(const SFiles& files) {
 static void exactPathAfterPublication(const SFiles& files) {
     files.write("{\"DP-1\":" + files.entry() + ",\"--\":" + files.entry() + "}");
     Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
+    for (const auto invalid : {std::string_view{}, std::string_view{"DP/1"}, std::string_view{"DP 1"}, std::string_view{"DP\t1"}, std::string_view{"DP\0X", 4}}) {
+        require(loader.command("hyprheic reload " + std::string{invalid}, {std::string{invalid}}) == "failed expected a single output name",
+                "an invalid name must not queue a request even if connected");
+    }
     for (const std::string target : {"DP-1", "--"}) {
         const auto status = queue(loader, "hyprheic reload " + target, {"DP-1", "--"});
         waitReady(loader);
