@@ -269,8 +269,15 @@ namespace {
         constexpr auto         DAY = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::days{1});
         Hyprheic::TH24Schedule result;
         result.reserve(length);
+        plist_array_iter raw = nullptr;
+        plist_array_new_iter(table, &raw);
+        const std::unique_ptr<std::remove_pointer_t<plist_array_iter>, decltype(&plist_array_free_iter)> iterator{raw, plist_array_free_iter};
         for (std::uint32_t i = 0; i < length; ++i) {
-            const auto entry = plist_array_get_item(table, i);
+            plist_t entry = nullptr;
+            if (iterator)
+                plist_array_next_item(table, iterator.get(), &entry);
+            else // If the iterator could not be allocated, keep the indexed path.
+                entry = plist_array_get_item(table, i);
             const auto index = plist_dict_get_item(entry, "i");
             const auto time  = plist_dict_get_item(entry, "t");
             if (plist_get_node_type(index) != PLIST_INT)

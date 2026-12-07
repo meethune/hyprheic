@@ -75,6 +75,33 @@ namespace {
         return encodedSchedule(plist_new_real(time), plist_new_int(index), annotation);
     }
 
+    void largeTimetable() {
+        constexpr std::uint32_t ENTRIES = 2048;
+        const TPlist            root{plist_new_dict(), plist_free};
+        const auto              table = plist_new_array();
+        plist_dict_set_item(root.get(), "ti", table);
+        plist_t last = nullptr;
+        for (auto i = ENTRIES; i > 0; --i) {
+            last = plist_new_dict();
+            plist_dict_set_item(last, "i", plist_new_uint((i - 1) % IDS.size()));
+            plist_dict_set_item(last, "t", plist_new_real(static_cast<double>(i - 1) / 86400.));
+            plist_array_append_item(table, last);
+        }
+        const auto parse = [&] { return read({}, "<alt:h24>" + encodedPlist(root.get()) + "</alt:h24>"); };
+        const auto good  = parse();
+        if (!good || !*good)
+            throw std::runtime_error("could not read valid large timetable");
+        const auto& entries = **good;
+        require(entries.size() == ENTRIES, "valid large timetable lost entries");
+        for (std::uint32_t i = 0; i < ENTRIES; ++i) {
+            require(entries[i].time == std::chrono::seconds{i} && entries[i].itemId == IDS[i % IDS.size()], "large timetable did not preserve sorted time and item pairs");
+        }
+
+        plist_dict_set_item(last, "t", plist_new_string("invalid"));
+        const auto bad = parse();
+        require(!bad && bad.error() == "invalid time of day", "invalid final entry did not reject the whole timetable");
+    }
+
     std::string appearance(std::int64_t light, std::int64_t dark, bool inH24 = false) {
         const TPlist root{plist_new_dict(), plist_free};
         const auto   map = inH24 ? plist_new_dict() : root.get();
@@ -161,6 +188,7 @@ int main() try {
     duplicateAppearanceKeys();
     duplicateAppearanceParents();
     exactAppearanceKeys();
+    largeTimetable();
     const auto ignored = read(R"(alt:solar="ignored" alt:apr="ignored" h24="not the Apple namespace")");
     require(ignored && !*ignored, "unsupported tag was not ignored");
     require(!read(R"(alt:h24="YnBsaXN0MDA=")"), "truncated plist was accepted");
