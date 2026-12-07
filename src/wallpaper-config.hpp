@@ -22,13 +22,14 @@ namespace Hyprheic {
     };
 
     struct SWallpaperSelection {
-        std::string        path;
-        eWallpaperScale    scale    = eWallpaperScale::ZOOM;
-        std::size_t        frame    = 0;
-        eWallpaperProgress progress = eWallpaperProgress::STATIC;
+        std::string               path;
+        eWallpaperScale           scale    = eWallpaperScale::ZOOM;
+        std::size_t               frame    = 0;
+        eWallpaperProgress        progress = eWallpaperProgress::STATIC;
         std::chrono::milliseconds fade{};
+        bool                      hasFrame = false;
 
-        bool operator==(const SWallpaperSelection&) const = default;
+        bool                      operator==(const SWallpaperSelection&) const = default;
     };
 
     using TWallpaperSelections = std::map<std::string, SWallpaperSelection, std::less<>>;

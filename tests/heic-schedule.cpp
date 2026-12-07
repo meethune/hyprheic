@@ -21,32 +21,51 @@ namespace {
 
     using TPlist = std::unique_ptr<std::remove_pointer_t<plist_t>, decltype(&plist_free)>;
 
-    Hyprheic::TH24Result read(std::string_view attributes, std::string_view content = {}) {
+    Hyprheic::SMetadataBlock packet(std::string_view attributes, std::string_view content = {}) {
         const std::string xml = R"(<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:alt="http://ns.apple.com/namespace/1.0/" )" +
             std::string{attributes} + '>' + std::string{content} + "</rdf:Description>";
-        const Hyprheic::SMetadataBlock         block{.type = "mime", .contentType = "application/rdf+xml", .payload = {xml.begin(), xml.end()}};
-        constexpr std::array<std::uint32_t, 2> IDS{17, 42};
+        return {.type = "mime", .contentType = "application/rdf+xml", .payload = {xml.begin(), xml.end()}};
+    }
+
+    constexpr std::array<std::uint32_t, 2> IDS{17, 42};
+
+    Hyprheic::TH24Result                   read(std::string_view attributes, std::string_view content = {}) {
+        const auto block = packet(attributes, content);
         return Hyprheic::readH24Schedule(std::span{&block, 1}, IDS);
     }
 
-    std::string encodedPlist(plist_t root) {
+    std::string encodedPlist(plist_t root, std::string_view placeholder = {}, std::string_view duplicate = {}) {
         char*                                                  raw    = nullptr;
         std::uint32_t                                          size   = 0;
         const auto                                             status = plist_to_bin(root, &raw, &size);
         const std::unique_ptr<char, decltype(&plist_mem_free)> binary{raw, plist_mem_free};
         require(status == PLIST_ERR_SUCCESS && binary, "could not encode test schedule");
-        const std::unique_ptr<gchar, decltype(&g_free)> base64{g_base64_encode(reinterpret_cast<const guchar*>(binary.get()), size), g_free};
+        std::string bytes{binary.get(), size};
+        if (!placeholder.empty()) {
+            // Rename a short ASCII key after serialization so both entries survive.
+            std::string key(1, static_cast<char>(0x50 + placeholder.size()));
+            key += placeholder;
+            const auto pos = bytes.find(key);
+            require(pos != std::string::npos && placeholder.size() == duplicate.size(), "could not insert duplicate plist key");
+            bytes.replace(pos + 1, placeholder.size(), duplicate);
+        }
+        const std::unique_ptr<gchar, decltype(&g_free)> base64{g_base64_encode(reinterpret_cast<const guchar*>(bytes.data()), bytes.size()), g_free};
         return base64.get();
     }
 
-    std::string encodedSchedule(plist_t time, plist_t index, plist_t annotation = nullptr) {
-        const TPlist root{plist_new_dict(), plist_free};
-        const auto   table = plist_new_array();
-        const auto   entry = plist_new_dict();
+    TPlist schedulePlist(plist_t time, plist_t index) {
+        TPlist     root{plist_new_dict(), plist_free};
+        const auto table = plist_new_array();
+        const auto entry = plist_new_dict();
         plist_dict_set_item(entry, "i", index);
         plist_dict_set_item(entry, "t", time);
         plist_array_append_item(table, entry);
         plist_dict_set_item(root.get(), "ti", table);
+        return root;
+    }
+
+    std::string encodedSchedule(plist_t time, plist_t index, plist_t annotation = nullptr) {
+        const auto root = schedulePlist(time, index);
         if (annotation)
             plist_dict_set_item(root.get(), "annotation", annotation);
         return encodedPlist(root.get());
@@ -55,10 +74,93 @@ namespace {
     std::string encodedSchedule(double time, std::int64_t index, plist_t annotation = nullptr) {
         return encodedSchedule(plist_new_real(time), plist_new_int(index), annotation);
     }
+
+    std::string appearance(std::int64_t light, std::int64_t dark, bool inH24 = false) {
+        const TPlist root{plist_new_dict(), plist_free};
+        const auto   map = inH24 ? plist_new_dict() : root.get();
+        plist_dict_set_item(map, "l", plist_new_int(light));
+        plist_dict_set_item(map, "d", plist_new_int(dark));
+        if (inH24)
+            plist_dict_set_item(root.get(), "ap", map);
+        return encodedPlist(root.get());
+    }
+
+    void appearanceMappings() {
+        const auto apr = packet({}, "<alt:apr>" + appearance(0, 1) + "</alt:apr>");
+        const auto h24 = packet({}, "<alt:h24>" + appearance(0, 1, true) + "</alt:h24>");
+        for (const auto& block : {apr, h24}) {
+            require(Hyprheic::readAppearanceItem(std::span{&block, 1}, IDS, false) == 17, "missing light appearance mapping");
+            require(Hyprheic::readAppearanceItem(std::span{&block, 1}, IDS, true) == 42, "missing dark appearance mapping");
+        }
+        require(!Hyprheic::readH24Schedule(std::span{&h24, 1}, IDS), "appearance-only h24 must not become a timetable");
+        const auto       conflict = packet({}, "<alt:h24>" + appearance(1, 1, true) + "</alt:h24>");
+        const std::array both{apr, conflict};
+        require(!Hyprheic::readAppearanceItem(both, IDS, false), "conflicting light still was selected");
+        require(Hyprheic::readAppearanceItem(both, IDS, true) == 42, "unambiguous dark still was lost");
+        const auto invalid = packet({}, "<alt:apr>" + appearance(-1, 2) + "</alt:apr>");
+        const auto broken  = packet(R"(alt:apr="!")");
+        for (const auto& block : {invalid, broken, packet({})}) {
+            require(!Hyprheic::readAppearanceItem(std::span{&block, 1}, IDS, false), "invalid light still was selected");
+            require(!Hyprheic::readAppearanceItem(std::span{&block, 1}, IDS, true), "invalid dark still was selected");
+        }
+    }
+
+    void duplicateAppearanceKeys() {
+        const TPlist root{plist_new_dict(), plist_free};
+        const auto   map = plist_new_dict();
+        plist_dict_set_item(map, "l", plist_new_int(0));
+        plist_dict_set_item(map, "d", plist_new_int(1));
+        plist_dict_set_item(map, "x", plist_new_int(1));
+        const auto apr = packet({}, "<alt:apr>" + encodedPlist(map, "x", "l") + "</alt:apr>");
+        plist_dict_set_item(root.get(), "ap", map);
+        const auto h24 = packet({}, "<alt:h24>" + encodedPlist(root.get(), "x", "l") + "</alt:h24>");
+        require(!Hyprheic::readAppearanceItem(std::span{&apr, 1}, IDS, false), "duplicate light keys were accepted in apr");
+        require(!Hyprheic::readAppearanceItem(std::span{&h24, 1}, IDS, false), "duplicate light keys were accepted in h24.ap");
+        for (const auto& block : {apr, h24})
+            require(Hyprheic::readAppearanceItem(std::span{&block, 1}, IDS, true) == 42, "unique dark key was ignored alongside duplicate light keys");
+
+        const std::array mixed{apr, packet({}, "<alt:h24>" + appearance(0, 1, true) + "</alt:h24>")};
+        require(!Hyprheic::readAppearanceItem(mixed, IDS, false), "another mapping hid duplicate light keys");
+    }
+
+    void duplicateAppearanceParents() {
+        const auto root   = schedulePlist(plist_new_real(0.5), plist_new_int(1));
+        const auto first  = plist_new_dict();
+        const auto second = plist_new_dict();
+        plist_dict_set_item(first, "l", plist_new_int(0));
+        plist_dict_set_item(second, "l", plist_new_int(1));
+        plist_dict_set_item(root.get(), "ap", first);
+        plist_dict_set_item(root.get(), "xx", second);
+        const auto h24 = packet({}, "<alt:h24>" + encodedPlist(root.get(), "xx", "ap") + "</alt:h24>");
+        using namespace std::chrono_literals;
+        const auto schedule = Hyprheic::readH24Schedule(std::span{&h24, 1}, IDS);
+        require(schedule && *schedule && (**schedule).size() == 1 && (**schedule)[0].time == 12h && (**schedule)[0].itemId == 42,
+                "duplicate h24.ap keys invalidated a usable timetable");
+        require(!Hyprheic::readAppearanceItem(std::span{&h24, 1}, IDS, false), "duplicate h24.ap keys did not trigger fallback");
+    }
+
+    void exactAppearanceKeys() {
+        const TPlist               map{plist_new_dict(), plist_free};
+        constexpr std::string_view LOOKALIKE{"l\0x", 3};
+        plist_dict_set_item(map.get(), "key", plist_new_int(1));
+        const auto withoutExact = packet({}, "<alt:apr>" + encodedPlist(map.get(), "key", LOOKALIKE) + "</alt:apr>");
+        plist_dict_set_item(map.get(), "l", plist_new_int(0));
+        const auto withExact = packet({}, "<alt:apr>" + encodedPlist(map.get(), "key", LOOKALIKE) + "</alt:apr>");
+        const bool ignored   = !Hyprheic::readAppearanceItem(std::span{&withoutExact, 1}, IDS, false);
+        const bool selected  = Hyprheic::readAppearanceItem(std::span{&withExact, 1}, IDS, false) == 17;
+        if (!ignored && !selected)
+            throw std::runtime_error("NUL-containing key was selected alone and hid an exact light key");
+        require(ignored, "NUL-containing key was selected without an exact light key");
+        require(selected, "NUL-containing key hid an exact light key");
+    }
 }
 
 int main() try {
     using namespace std::chrono_literals;
+    appearanceMappings();
+    duplicateAppearanceKeys();
+    duplicateAppearanceParents();
+    exactAppearanceKeys();
     const auto ignored = read(R"(alt:solar="ignored" alt:apr="ignored" h24="not the Apple namespace")");
     require(ignored && !*ignored, "unsupported tag was not ignored");
     require(!read(R"(alt:h24="YnBsaXN0MDA=")"), "truncated plist was accepted");
@@ -89,7 +191,7 @@ int main() try {
     const auto many = read("alt:h24=\"" + encodedSchedule(0.0, 0, wide) + '"');
     require(!many && many.error().contains("expanded object limit"), "expected the h24 preflight to count repeated references");
 
-    const auto repeated = plist_new_array();
+    const auto        repeated = plist_new_array();
     const std::string label(1024, 'A');
     for (int i = 0; i < 2100; ++i)
         plist_array_append_item(repeated, plist_new_string(label.c_str()));

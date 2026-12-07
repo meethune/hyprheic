@@ -1,4 +1,5 @@
 #include "wallpaper-load.hpp"
+#include "desktop-appearance.hpp"
 #include "heic-decoder.hpp"
 
 #include <algorithm>
@@ -54,7 +55,7 @@ static std::chrono::seconds localTimeOfDay() {
 }
 
 static std::expected<SDecodedWallpaper, std::string> decodeWallpaper(const SWallpaperSelection& setting, const CWallpaperLoader::TRandomFrame& randomFrame,
-                                                                     const CWallpaperLoader::TLocalTime& localTime) {
+                                                                     const CWallpaperLoader::TLocalTime& localTime, const CWallpaperLoader::TDarkPreference& darkPreference) {
     // Reopen the verified regular file by descriptor: a stale selection must not block on a FIFO,
     // including when its pathname is replaced between validation and libheif's open.
     const Hyprutils::OS::CFileDescriptor file{open(setting.path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
@@ -64,25 +65,32 @@ static std::expected<SDecodedWallpaper, std::string> decodeWallpaper(const SWall
     if (fstat(file.get(), &info) != 0 || !S_ISREG(info.st_mode))
         return std::unexpected("Read HEIC: expected a regular file");
 
-    std::optional<std::size_t> followingFrame;
-    const auto                 path        = std::filesystem::path{"/proc/self/fd"} / std::to_string(file.get());
-    const auto                 selectFrame = [&](std::size_t count) {
+    const bool          sequential = setting.progress == eWallpaperProgress::SEQUENTIAL;
+    std::optional<bool> dark;
+    if (sequential && !setting.hasFrame) {
+        if (darkPreference)
+            dark = darkPreference();
+        else if (const auto appearance = readDesktopAppearance())
+            dark = *appearance == eWallpaperAppearance::DARK;
+    }
+    const auto path        = std::filesystem::path{"/proc/self/fd"} / std::to_string(file.get());
+    const auto selectFrame = [&](std::size_t count) {
         if (setting.progress == eWallpaperProgress::RANDOM)
             return randomFrame ? randomFrame(count) : randomIndex(count);
-        const auto frame = setting.frame < count ? setting.frame : 0;
-        if (setting.progress == eWallpaperProgress::SEQUENTIAL)
-            followingFrame = (frame + 1) % count;
-        return frame;
+        return setting.frame < count ? setting.frame : 0;
     };
-    auto image =
-        setting.progress == eWallpaperProgress::TIME ? decodeHeicWallpaperAtTime(path, localTime ? localTime() : localTimeOfDay()) : decodeHeicWallpaper(path, selectFrame);
+    auto image = setting.progress == eWallpaperProgress::TIME ? decodeHeicWallpaperAtTime(path, localTime ? localTime() : localTimeOfDay()) :
+        dark                                                  ? decodeHeicWallpaperForAppearance(path, *dark) :
+                                                                decodeHeicWallpaper(path, selectFrame);
     if (!image)
         return std::unexpected(std::move(image.error()));
+    const auto followingFrame = sequential ? std::optional{(image->publicFrame + 1) % image->imageCount} : std::nullopt;
     return SDecodedWallpaper{setting, image->width, image->height, image->stride, std::move(image->rgba), followingFrame};
 }
 
-CWallpaperLoader::CWallpaperLoader(TConfigPath configPath, TRandomFrame randomFrame, TLocalTime localTime) :
-    m_configPath(std::move(configPath)), m_randomFrame(std::move(randomFrame)), m_localTime(std::move(localTime)), m_event(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {
+CWallpaperLoader::CWallpaperLoader(TConfigPath configPath, TRandomFrame randomFrame, TLocalTime localTime, TDarkPreference darkPreference) :
+    m_configPath(std::move(configPath)), m_randomFrame(std::move(randomFrame)), m_localTime(std::move(localTime)), m_darkPreference(std::move(darkPreference)),
+    m_event(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {
     if (!m_event.isValid())
         throw std::system_error(errno, std::generic_category(), "hyprheic: eventfd");
     m_worker = std::jthread{[this](std::stop_token stop) { run(stop); }};
@@ -292,7 +300,7 @@ void CWallpaperLoader::run(std::stop_token stop) {
     std::expected<TWallpaperSelections, std::string> config;
     std::filesystem::path                            configPath;
     for (;;) {
-        SJob job;
+        SJob                    job;
         std::optional<SAdvance> advance;
         {
             std::unique_lock lock{m_mutex};
@@ -335,7 +343,7 @@ void CWallpaperLoader::run(std::stop_token stop) {
             if (!config)
                 loaded = std::unexpected(SWallpaperDiagnostic{eWallpaperDiagnostic::CONFIG, job.id, {}, config.error()});
             else if (const auto entry = config->find(job.output); entry != config->end()) {
-                if (auto image = decodeWallpaper(entry->second, m_randomFrame, m_localTime); image)
+                if (auto image = decodeWallpaper(entry->second, m_randomFrame, m_localTime, m_darkPreference); image)
                     loaded = std::move(*image);
                 else
                     loaded = std::unexpected(SWallpaperDiagnostic{eWallpaperDiagnostic::LOAD, job.id, job.output, job.output + ": " + image.error()});

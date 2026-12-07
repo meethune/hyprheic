@@ -159,8 +159,17 @@ static void testSettings(const Fs::path& base) {
     Hyprheic::saveSelection("DP-1", "/new.heic");
     saved = readBytes(file);
     require(saved.contains(R"("fade":5000)"), "Changing the path lost fade");
-    require(saved.contains(R"("path":"/new.heic","scale":"letterbox","frame":0)") && saved.contains(R"("progress":"sequential")"),
-            "Changing the path did not preserve scale and progress and reset frame");
+    require(saved.contains(R"("path":"/new.heic","scale":"letterbox","progress":"sequential")") && !saved.contains(R"("frame")"),
+            "Changing the sequential path did not omit the cursor");
+    const auto unseeded = Hyprheic::readSelections(file).at("DP-1");
+    Hyprheic::saveSelection("DP-1", "/new.heic");
+    require(readBytes(file) == saved, "Reselecting an unseeded path wrote a cursor");
+    Hyprheic::advanceFrame(file, "DP-1", unseeded, 0);
+    Hyprheic::saveSelection("DP-1", "/new.heic");
+    const auto seeded = readBytes(file);
+    require(seeded.contains(R"("frame":0)"), "Reselecting lost explicit zero");
+    Hyprheic::advanceFrame(file, "DP-1", unseeded, 1);
+    require(readBytes(file) == seeded, "A stale unseeded load overwrote explicit zero");
     Hyprheic::advanceFrame(file, "DP-1", Hyprheic::readSelections(file).at("DP-1"), 1);
     const auto advanced = Hyprheic::readSelections(file).at("DP-1");
     require(advanced.frame == 1 && advanced.fade == std::chrono::milliseconds{5000}, "Advancing the frame lost fade or did not save the new index");
@@ -184,7 +193,8 @@ static void testInvalidStaticFrame(const Fs::path& base) {
     const auto file = base / "selection.json";
     for (const auto frame : {"-1", "1.5", "1e0", "\"1\"", "null", "18446744073709551617 \t\r\n"}) {
         writeBytes(file, std::string{R"({"DP-1":{"path":"/old.heic","frame":)"} + frame + "}}");
-        require(Hyprheic::readSelections(file).at("DP-1").frame == 0, "Invalid static frame did not fall back to 0");
+        const auto entry = Hyprheic::readSelections(file).at("DP-1");
+        require(entry.hasFrame && entry.frame == 0, "Invalid frame did not stay present and fall back to 0");
     }
 }
 

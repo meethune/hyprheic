@@ -90,6 +90,17 @@ int main(int argc, char** argv) {
             require(image.info().imageCount == 2 && image.info().iccProfile.empty() && image.info().metadata.empty(), "expected secondary image source info");
             return 0;
         }
+        if (mode == "appearance" || mode == "appearance-ambiguous") {
+            const auto light = Hyprheic::decodeHeicWallpaperForAppearance(argv[2], false);
+            const auto dark  = Hyprheic::decodeHeicWallpaperForAppearance(argv[2], true);
+            require(light && dark && !light->rgba.empty() && !dark->rgba.empty(), "appearance did not decode a still");
+            if (mode == "appearance")
+                require(light->publicFrame == 1 && light->rgba.front() == 255, "authored light index zero did not resolve to public frame one");
+            else
+                require(light->publicFrame == 0 && light->rgba.front() == 0, "ambiguous appearance should fall back to public frame zero");
+            require(dark->publicFrame == 0 && dark->rgba.front() == 0, "dark should select the black primary");
+            return 0;
+        }
         if (mode == "h24-frame-order") {
             const auto primary = decodeFrame(argv[2], 0);
             require(primary.info().primaryId == 2 && primary.info().selectedId == 2, "frame zero must still select the primary regardless of its schedule");
@@ -143,8 +154,8 @@ int main(int argc, char** argv) {
 
         // The context and handle have gone out of scope in decodeHeic. Exercise the
         // result after moving it as the caller would when handing it off for use.
-        auto        image         = std::move(*decoded);
-        const auto& info          = image.info();
+        auto              image         = std::move(*decoded);
+        const auto&       info          = image.info();
         const std::size_t expectedWidth = mode == "primary" ? 65U : 64U;
         require(image.width() == expectedWidth && image.height() == 64, "unexpected decoded geometry");
         require(image.stride() >= expectedWidth * 4, "invalid stride");

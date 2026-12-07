@@ -91,3 +91,24 @@ The HEIC reader SHALL interpret a supported `h24` schedule attached to the prima
 - **WHEN** the top-level stills' item-info order disagrees with ascending item-ID order
 - **THEN** the `h24` schedule is reported as unusable instead of guessing the authored index mapping
 - **AND** public frame numbering is unchanged
+
+### Requirement: Resolve embedded light and dark stills
+
+The HEIC reader SHALL resolve supported Apple appearance indices in primary-image XMP (`apr` or `h24.ap`) to top-level stills. It SHALL validate the index and authored order without changing public frame numbering. A missing, malformed, conflicting, or ambiguous mapping SHALL NOT select a still for that appearance.
+
+#### Scenario: Resolve standalone appearance metadata
+- **GIVEN** an `apr` mapping with valid light and dark indices in a supported authored order
+- **WHEN** the reader resolves either appearance
+- **THEN** it identifies the intended still, even when its authored index differs from its public frame index
+- **AND** it does not decode any unselected still
+
+#### Scenario: Resolve appearance independently of the timetable
+- **GIVEN** a supported `h24` payload with a usable `ap` mapping but no usable `ti` timetable
+- **WHEN** the reader resolves the mapped appearance
+- **THEN** it identifies the intended still
+- **AND** the file does not gain a usable time-of-day schedule
+
+#### Scenario: Do not guess an appearance match
+- **WHEN** the requested appearance has no valid index, the supported mappings disagree on that appearance, or the top-level authored order is ambiguous
+- **THEN** the reader returns no usable match for that appearance
+- **AND** ordinary still decoding and public frame numbering remain unchanged

@@ -6,12 +6,12 @@ hyprheic is a Hyprland plugin that renders HEIC wallpapers per output. It restor
 
 - [Hyprland](https://github.com/hyprwm/Hyprland), with development headers for the **exact build** of the running compositor. The initial target is [v0.57.2](https://github.com/hyprwm/Hyprland/tree/v0.57.2). The plugin checks the compositor build hash at load time; a matching release number alone is not enough. Use the same compiler and C++ standard library as the target compositor.
 - [libheif](https://github.com/strukturag/libheif), with development headers and an HEVC decoder (such as libde265) for HEIC inputs.
-- libxml2 2.13+, libplist 2.8.1+, and GLib development files to read embedded `h24` schedules. The libplist minimum includes limits on nesting and reference expansion when parsing binary plists.
+- libxml2 2.13+, libplist 2.8.1+, and GLib development files to read embedded wallpaper metadata. The libplist minimum includes limits on nesting and reference expansion when parsing binary plists. The plugin uses GIO for its optional desktop appearance lookup.
 - JSON-GLib 1.10+ development files for the shared per-output settings, plus CMake 3.30+, `pkg-config`, Make or another supported CMake generator, and a C++26 compiler. The upstream v0.57.2 Nix build uses GCC 16.
 
 On Kali, the packages to review are `hyprland`, `hyprland-dev`, `libheif-dev`, `libxml2-dev`, `libplist-dev`, `libglib2.0-dev`, and `libjson-glib-dev`. The `hyprland` package includes `hyprpm`; its header build also requires `hyprwayland-scanner` and the Hyprland source-build prerequisites. Having the libheif runtime or `heif-dec` installed is not enough to compile the plugin.
 
-The optional selector also requires the GTK 4 and GIO development packages and a running desktop FileChooser portal. The compositor module does not link against GTK.
+The optional selector also requires the GTK 4 development package and a running desktop FileChooser portal. The compositor module does not link against GTK.
 
 ## Develop locally
 
@@ -50,7 +50,7 @@ clang-tidy-23 -p build-clang --verify-config src/main.cpp
 run-clang-tidy-23 -p build-clang -clang-tidy-binary clang-tidy-23
 ```
 
-This covers the plugin, both companion tools, and the C++ tests. Set `HYPRHEIC_BUILD_SELECTOR=OFF` if you don't have the GTK 4 and GIO development files; that omits the selector and its tests. To check a single file, run `clang-tidy-23 -p build-clang src/main.cpp`.
+This covers the plugin, both companion tools, and the C++ tests. Set `HYPRHEIC_BUILD_SELECTOR=OFF` if you don't have the GTK 4 development files; that omits the selector and its tests. To check a single file, run `clang-tidy-23 -p build-clang src/main.cpp`.
 
 For C++ changes, run the full check without overrides and address every diagnostic. An exit code of zero is not enough if clang-tidy still reports warnings.
 
@@ -88,7 +88,7 @@ A successful inspection saves the absolute path in `$XDG_CONFIG_HOME/hypr/hyprhe
 }
 ```
 
-Edit `scale` (`zoom` or `letterbox`), `frame`, `progress`, and `fade` in the file; the chooser does not expose these options. `fade` is an integer from `0` to `5000` milliseconds. Omitted values and legacy path-only strings default to `zoom`, frame `0`, `static`, and no fade (`0`). Selecting a new path retains the output's `scale`, `progress`, and `fade` and resets `frame` to `0`. Selecting the same path preserves its settings. Other outputs' choices are preserved. Cancellation or a failed save leaves the previous file unchanged. Before downgrading to a selector that only understands path strings, back up the current file and replace each settings object with its `path` value.
+Edit `scale` (`zoom` or `letterbox`), `frame`, `progress`, and `fade` in the file; the chooser does not expose these options. `fade` is an integer from `0` to `5000` milliseconds. Omitted values and legacy path-only strings default to `zoom`, frame `0`, `static`, and no fade (`0`). Selecting a new path retains the output's `scale`, `progress`, and `fade`. The picker omits `frame` in sequential mode so the next load can use desktop appearance; in other modes it resets `frame` to `0`. Selecting the same path preserves its settings. Other outputs' choices are preserved. Cancellation or a failed save leaves the previous file unchanged. Before downgrading to a selector that only understands path strings, back up the current file and replace each settings object with its `path` value.
 
 ## Restore or reload wallpapers
 
@@ -105,7 +105,7 @@ hyprctl hyprheic status "$request_id"  # Use the entire token after "queued ".
 
 - `static` uses the configured `frame`, falling back to `0` for a missing or invalid index. It does not update the config.
 - `random` picks a random frame without updating the config. It can pick the same frame twice.
-- `sequential` starts at `0` when no index is saved. After applying the frame, it saves the next index in `frame`, wrapping to `0` after the last frame. Failed or superseded loads do not advance it.
+- `sequential` uses a saved `frame`, including `0`. If `frame` is omitted, it reads the desktop's light/dark preference from the Settings portal and uses the matching still from supported Apple `apr` or `h24.ap` metadata. Without an unambiguous match it starts at `0`. After applying a frame, it saves the next public index in `frame`, wrapping to `0` after the last frame. Failed or superseded loads do not advance it. The picker omits `frame` when changing to a different file in sequential mode. To reseed an existing selection, remove `frame` while no load or save is pending, then reload the output. Theme changes do not automatically reload or reseed a wallpaper.
 - Set `"progress": "time"` to use the file's embedded `h24` timetable. On startup or reload, it picks the latest entry at or before the current local time, or the previous day's last entry if the first time has not arrived. It ignores `frame` and does not rewrite the settings. If the timetable is missing or unusable, the load fails and the last working wallpaper stays visible. Time passing does not trigger a reload.
 
 A positive `fade` blends an already displayed wallpaper into a new file or frame on that output. Each wallpaper keeps its scaling, and letterbox bars fade with the image. An output's first wallpaper, or a replacement with `fade: 0`, appears without a fade.

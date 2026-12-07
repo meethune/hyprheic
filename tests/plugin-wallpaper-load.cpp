@@ -102,11 +102,12 @@ static void staticFrames(const SFiles& files) {
 static void randomFrames(const SFiles& files) {
     const auto config = "{\"DP-1\":" + files.entry(R"(,"progress":"random","frame":1)") + '}';
     files.write(config);
-    std::size_t draw = 0;
-    Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }, [&](std::size_t count) {
-                                         require(count == 2, "Wrong number of frames offered for random selection");
-                                         return draw++;
-                                     }};
+    std::size_t                draw = 0;
+    Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); },
+                                      [&](std::size_t count) {
+                                          require(count == 2, "Wrong number of frames offered for random selection");
+                                          return draw++;
+                                      }};
     for (std::size_t frame : {0U, 1U}) {
         const auto status = queue(loader, "hyprheic reload DP-1");
         waitReady(loader);
@@ -122,7 +123,7 @@ static void randomFrames(const SFiles& files) {
 static void sequentialFrames(const SFiles& files) {
     files.write("{\"DP-1\":" + files.entry(R"(,"progress":"sequential")") + ",\"DP-2\":" + files.entry() + '}');
     std::size_t shown = 0;
-    const auto load = [&](auto& loader, std::size_t frame) {
+    const auto  load  = [&](auto& loader, std::size_t frame) {
         const auto status = queue(loader, "hyprheic reload DP-1");
         waitReady(loader);
         auto error = loader.dispatchReady([&](const auto&, const auto& image) -> SWallpaperApplyResult {
@@ -141,7 +142,7 @@ static void sequentialFrames(const SFiles& files) {
         require(settings.at("DP-2").frame == 1, "Sequential load changed another output");
     };
     {
-        Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
+        Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }, {}, {}, [] { return std::nullopt; }};
         load(loader, 0);
     }
     Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
@@ -155,7 +156,7 @@ static void sequentialRetention(const SFiles& files) {
     const auto edited = "{\"DP-1\":" + files.entry(R"(,"progress":"static","frame":0)") + '}';
     files.write(config);
     Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
-    const auto old = queue(loader, "hyprheic reload DP-1");
+    const auto                 old = queue(loader, "hyprheic reload DP-1");
     waitReady(loader);
     const auto latest = queue(loader, "hyprheic reload DP-1");
     const auto stale  = loader.dispatchReady([](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("Superseded frame was applied"); });
@@ -179,6 +180,78 @@ static void sequentialRetention(const SFiles& files) {
     }
     const auto setting = Hyprheic::readSelections(files.settings()).at("DP-1");
     require(setting.frame == 0 && setting.progress == Hyprheic::eWallpaperProgress::STATIC, "A sequential load overwrote an edited selection");
+}
+
+static void appearanceSeed(const SFiles& files) {
+    std::optional<bool>        dark    = false;
+    unsigned int               queries = 0;
+    const auto                 config  = "{\"DP-1\":" + files.entry(R"(,"progress":"sequential")") + '}';
+    Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); },
+                                      {},
+                                      {},
+                                      [&] {
+                                          ++queries;
+                                          return dark;
+                                      }};
+    const auto                 dispatch = [&](bool white, std::size_t next, bool fail = false) {
+        waitReady(loader);
+        return loader.dispatchReady([&](const auto&, const auto& image) -> SWallpaperApplyResult {
+            require(image && !image->rgba.empty() && image->rgba.front() == (white ? 255 : 0), "Wrong appearance seed pixels");
+            require(image->followingFrame == next, "Wrong next public cursor");
+            return fail ? SWallpaperApplyResult{"test upload failure"} : SWallpaperApplyResult{};
+        });
+    };
+    const auto savedCursor = [&](std::size_t next) {
+        waitReady(loader);
+        require(!loader.dispatchReady([](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("Frame applied twice"); }), "Cursor save failed");
+        const auto entry = Hyprheic::readSelections(files.settings()).at("DP-1");
+        require(entry.hasFrame && entry.frame == next, "Adoption did not persist the next public cursor");
+    };
+    files.write(config);
+    loader.restore({"DP-1"});
+    waitReady(loader);
+    require(!Hyprheic::readSelections(files.settings()).at("DP-1").hasFrame, "Decode persisted a cursor before adoption");
+    require(!dispatch(true, 0), "Light startup seed failed");
+    savedCursor(0);
+    dark = true;
+    queue(loader, "hyprheic reload DP-1");
+    require(!dispatch(false, 1), "Wrapped zero was reseeded");
+    savedCursor(1);
+    require(queries == 1, "A saved cursor queried the desktop");
+
+    files.write(config);
+    loader.restore({"DP-1"});
+    require(!dispatch(false, 1), "Dark startup seed failed");
+    savedCursor(1);
+    dark = false;
+    files.write(config);
+    queue(loader, "hyprheic reload DP-1");
+    require(!dispatch(true, 0), "Light reload seed failed");
+    savedCursor(0);
+
+    dark = true;
+    files.write(config);
+    const auto stale = queue(loader, "hyprheic reload DP-1");
+    waitReady(loader);
+    const auto latest = queue(loader, "hyprheic reload DP-1");
+    require(!loader.dispatchReady([](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("Superseded seed was applied"); }),
+            "Superseded seed reported an error");
+    require(loader.command(stale, {}) == "superseded", "Seed was not superseded");
+    require(dispatch(false, 1, true).has_value() && loader.command(latest, {}).starts_with("failed "), "Failed seed did not report failure");
+    require(!Hyprheic::readSelections(files.settings()).at("DP-1").hasFrame, "Failed or superseded seed wrote a cursor");
+
+    dark = std::nullopt;
+    queue(loader, "hyprheic reload DP-1");
+    require(!dispatch(false, 1), "Unavailable preference did not fall back to frame zero");
+    savedCursor(1);
+    dark = false;
+    for (const auto fields : {R"(,"progress":"sequential","frame":0)", R"(,"progress":"sequential","frame":null)"}) {
+        files.write("{\"DP-1\":" + files.entry(fields) + '}');
+        queue(loader, "hyprheic reload DP-1");
+        require(!dispatch(false, 1), "A present cursor was reseeded");
+        savedCursor(1);
+    }
+    require(queries == 6, "Only unseeded sequential loads should query appearance");
 }
 
 static void exactPathAfterPublication(const SFiles& files) {
@@ -610,6 +683,8 @@ int main(int argc, char** argv) try {
         sequentialFrames(files);
     else if (mode == "sequential-retention")
         sequentialRetention(files);
+    else if (mode == "appearance")
+        appearanceSeed(files);
     else if (mode == "failure")
         reloadFailuresRetain(files);
     else if (mode == "save-failure")

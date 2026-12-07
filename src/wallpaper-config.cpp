@@ -91,11 +91,11 @@ static std::size_t checkLiterals(std::string& text, const Fs::path& path) {
             ++members;
         else if (!quoted && (byte == '-' || (byte >= '0' && byte <= '9'))) {
             // Keep overflowing integers invalid rather than letting JSON-GLib narrow them to int64.
-            const auto token  = std::string_view{text}.substr(i);
-            const auto length = token.find_first_not_of("0123456789-+.eE");
-            const auto number = token.substr(0, length);
-            const auto digits = number.starts_with('-') ? number.substr(1) : number;
-            std::int64_t frame = 0;
+            const auto   token      = std::string_view{text}.substr(i);
+            const auto   length     = token.find_first_not_of("0123456789-+.eE");
+            const auto   number     = token.substr(0, length);
+            const auto   digits     = number.starts_with('-') ? number.substr(1) : number;
+            std::int64_t frame      = 0;
             const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), frame);
             if (error == std::errc::result_out_of_range && end == number.data() + number.size() && !digits.starts_with('0')) {
                 // Only rewrite values: a colon after whitespace means this would quote a bare key.
@@ -157,10 +157,10 @@ static Hyprheic::TWallpaperSelections parseSelections(JsonObject* object, const 
         SWallpaperSelection setting;
         const char*         wallpaper = asString(value);
         if (JSON_NODE_HOLDS_OBJECT(value)) {
-            auto* entry = json_node_get_object(value);
-            wallpaper         = asString(json_object_get_member(entry, "path"));
-            const auto* scale = json_object_get_member(entry, "scale");
-            auto*       frame = json_object_get_member(entry, "frame");
+            auto* entry          = json_node_get_object(value);
+            wallpaper            = asString(json_object_get_member(entry, "path"));
+            const auto* scale    = json_object_get_member(entry, "scale");
+            auto*       frame    = json_object_get_member(entry, "frame");
             auto*       progress = json_object_get_member(entry, "progress");
             auto*       fade     = json_object_get_member(entry, "fade");
             if (json_object_get_size(entry) != 1U + (scale != nullptr) + (frame != nullptr) + (progress != nullptr) + (fade != nullptr))
@@ -182,7 +182,7 @@ static Hyprheic::TWallpaperSelections parseSelections(JsonObject* object, const 
                     setting.scale = eWallpaperScale::LETTERBOX;
             }
             if (progress) {
-                const char* name = asString(progress);
+                const char*            name = asString(progress);
                 const std::string_view mode = name ? name : "";
                 if (mode == "random")
                     setting.progress = eWallpaperProgress::RANDOM;
@@ -193,6 +193,7 @@ static Hyprheic::TWallpaperSelections parseSelections(JsonObject* object, const 
                 else if (mode != "static")
                     throw invalid("progress must be static, random, sequential or time");
             }
+            setting.hasFrame = frame != nullptr;
             if (frame && JSON_NODE_HOLDS_VALUE(frame) && json_node_get_value_type(frame) == G_TYPE_INT64 && std::in_range<std::size_t>(json_node_get_int(frame)))
                 setting.frame = static_cast<std::size_t>(json_node_get_int(frame));
         }
@@ -305,8 +306,8 @@ Hyprheic::TWallpaperSelections Hyprheic::readSelections(const Fs::path& file) {
 }
 
 static CSelectionFd lockSelection(const Fs::path& selectionPath) {
-    const auto directory     = selectionPath.parent_path();
-    const auto lockPath      = selectionPath.string() + ".lock";
+    const auto directory = selectionPath.parent_path();
+    const auto lockPath  = selectionPath.string() + ".lock";
     if (g_mkdir_with_parents(directory.c_str(), 0700) < 0)
         fileError("Create config directory", directory, errno);
     // Lock a separate inode, which remains stable across atomic renames.
@@ -334,18 +335,20 @@ void Hyprheic::saveSelection(std::string_view output, std::string_view path) {
     if (!path.starts_with('/') || !isUtf8(path))
         throw std::runtime_error("Expected an absolute UTF-8 wallpaper path without NUL bytes");
 
-    const auto selectionPath = selectionConfigPath();
-    const auto lock = lockSelection(selectionPath);
+    const auto selectionPath      = selectionConfigPath();
+    const auto lock               = lockSelection(selectionPath);
     const auto [root, selections] = readSelection(selectionPath);
     const auto previous           = selections.find(output);
     const bool letterbox          = previous != selections.end() && previous->second.scale == eWallpaperScale::LETTERBOX;
-    const auto frame              = previous != selections.end() && previous->second.path == path ? previous->second.frame : 0;
+    const bool samePath           = previous != selections.end() && previous->second.path == path;
+    const bool sequential         = previous != selections.end() && previous->second.progress == eWallpaperProgress::SEQUENTIAL;
     auto*      entry              = json_object_new();
     json_object_set_string_member(entry, "path", std::string{path}.c_str());
     json_object_set_string_member(entry, "scale", letterbox ? "letterbox" : "zoom");
-    json_object_set_int_member(entry, "frame", static_cast<gint64>(frame));
-    auto* outputs = json_node_get_object(root.get());
-    const auto name = std::string{output};
+    if (!sequential || (samePath && previous->second.hasFrame))
+        json_object_set_int_member(entry, "frame", samePath ? static_cast<gint64>(previous->second.frame) : 0);
+    auto*      outputs = json_node_get_object(root.get());
+    const auto name    = std::string{output};
     if (auto* old = json_object_get_member(outputs, name.c_str()); old && JSON_NODE_HOLDS_OBJECT(old)) {
         if (auto* mode = json_object_get_member(json_node_get_object(old), "progress"))
             json_object_set_member(entry, "progress", json_node_copy(mode));
@@ -357,9 +360,9 @@ void Hyprheic::saveSelection(std::string_view output, std::string_view path) {
 }
 
 void Hyprheic::advanceFrame(const Fs::path& file, const std::string& output, const SWallpaperSelection& expected, std::size_t frame) {
-    const auto lock = lockSelection(file);
+    const auto lock               = lockSelection(file);
     const auto [root, selections] = readSelection(file);
-    const auto current = selections.find(output);
+    const auto current            = selections.find(output);
     if (current == selections.end() || current->second != expected || current->second.progress != eWallpaperProgress::SEQUENTIAL)
         return;
     auto* entry = json_object_get_object_member(json_node_get_object(root.get()), output.c_str());

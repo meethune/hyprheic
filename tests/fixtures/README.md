@@ -49,3 +49,5 @@ for name, premultiplied in (("straight", False), ("premultiplied", True)):
 heif-enc -L -p x265:pools=none -p x265:frame-threads=1 -o alpha-straight.heic alpha-straight.png
 heif-enc -L -p x265:pools=none -p x265:frame-threads=1 --premultiplied-alpha -o alpha-premultiplied.heic alpha-premultiplied.png
 ```
+
+`appearance-apr.heic` and `appearance-reordered.heic` derive from `h24-nonfirst.heic` and `h24-reordered.heic`, respectively. Replace the Apple XMP `h24` attribute with the same-length `apr` name and a base64 binary plist with `l: 0` and `d: 1`; pad the new base64 with ASCII spaces to retain the original XMP and box lengths. Public frame `0` remains the black primary. Light should select white public frame `1` only where authored order is unambiguous.
