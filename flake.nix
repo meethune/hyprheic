@@ -96,11 +96,14 @@
         system:
         let
           pkgs = pkgsFor.${system};
+          mkShell = pkgs.mkShell.override { inherit (pkgs.hyprland) stdenv; };
+          inputs = { inputsFrom = [ self.packages.${system}.hyprheic ]; };
         in
         {
-          default = (pkgs.mkShell.override { inherit (pkgs.hyprland) stdenv; }) {
-            inputsFrom = [ self.packages.${system}.hyprheic ];
-          };
+          default = mkShell inputs;
+          ci = mkShell (inputs // {
+            packages = [ pkgs.llvmPackages_23.clang pkgs.llvmPackages_23.clang-tools pkgs.python3 ];
+          });
         }
       );
     };

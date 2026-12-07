@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+    tags: ['v*']
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      commit:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.commit || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nix:
+    name: Nix build and CTest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          enable_kvm: false
+          set_as_trusted_user: false
+
+      - name: Build both package outputs and run CTest
+        run: nix build --no-link --no-update-lock-file --print-build-logs '.#hyprheic^out,tools'
+
+  quality:
+    name: clang-tidy and hyprpm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          enable_kvm: false
+          set_as_trusted_user: false
+
+      - name: Check hyprpm manifest build
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: '2'
+        run: nix develop --no-update-lock-file .#ci --command python3 scripts/check-hyprpm.py
+
+      - name: Run full clang-tidy workflow
+        run: nix develop --no-update-lock-file .#ci --command bash scripts/check-clang-tidy.sh build-clang

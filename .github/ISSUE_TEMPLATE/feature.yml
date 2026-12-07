@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest an improvement to hyprheic or its companion tools.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe your use case and what does not work with the current behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like to happen?
+      description: Describe the user-visible behavior. An implementation proposal is welcome but not required.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and other context
+      description: Note any workarounds or relevant details about your Hyprland setup.

@@ -1,0 +1,50 @@
+name: Bug report
+description: Report a reproducible build, load, or runtime problem with hyprheic.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search open and closed issues first. For a suspected vulnerability, use the repository's security policy instead of a public issue. Remove private paths, identifiers, and metadata before sharing logs or configuration.
+  - type: input
+    id: project-version
+    attributes:
+      label: hyprheic version or commit
+      placeholder: Release tag or Git commit SHA
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Build and runtime environment
+      description: Include your distro, install method, Hyprland version and commit from `hyprctl version`, and the SDK/compiler used if this is a build or plugin-load problem. The Hyprland release number alone does not identify the ABI.
+      placeholder: |
+        Distro:
+        Install method (hyprpm, Nix, or CMake):
+        Hyprland version and commit:
+        SDK and compiler (if relevant):
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include the smallest example you can share. For wallpaper bugs, include the relevant output settings and consider reproducing with a generated fixture under `tests/fixtures/`.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: If a reload was acknowledged but the wallpaper did not change, include the status result and describe what appeared on screen.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or screenshots
+      description: Paste just the relevant build error, `hyprheic:` compositor log lines, or scheduler journal output. Only attach images or files you can share publicly.
