@@ -58,7 +58,7 @@ target_compile_options(hyprheic PRIVATE
 set(plugin_exports "${CMAKE_CURRENT_SOURCE_DIR}/src/plugin-exports.map")
 target_link_options(hyprheic PRIVATE "LINKER:--version-script=${plugin_exports}")
 set_property(TARGET hyprheic APPEND PROPERTY LINK_DEPENDS "${plugin_exports}")
-target_link_libraries(hyprheic PRIVATE PkgConfig::HYPRLAND PkgConfig::LIBHEIF wallpaper-config)
+target_link_libraries(hyprheic PRIVATE PkgConfig::HYPRLAND wallpaper-config)
 
 install(TARGETS hyprheic LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}")
 install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DOCDIR}")
@@ -95,7 +95,6 @@ if(HYPRHEIC_BUILD_SELECTOR)
   add_library(wallpaper-select STATIC src/wallpaper-select.cpp)
   set_target_properties(wallpaper-select PROPERTIES CXX_EXTENSIONS OFF)
   target_compile_features(wallpaper-select PUBLIC cxx_std_26)
-  target_include_directories(wallpaper-select PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_link_libraries(wallpaper-select PUBLIC PkgConfig::GIO PkgConfig::JSON_GLIB)
 
   add_executable(hyprheic-select src/hyprheic-select.cpp)
