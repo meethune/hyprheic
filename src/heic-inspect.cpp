@@ -1,6 +1,9 @@
 #include "heic-decoder.hpp"
 
 #include <csignal>
+#include <cstdio>
+#include <exception>
+#include <format>
 #include <iostream>
 #include <string_view>
 
@@ -19,7 +22,7 @@ namespace {
     }
 }
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
     if (argc != 2) {
         std::cerr << "Usage: heic-inspect <file.heic>\n";
         return 2;
@@ -60,8 +63,25 @@ int main(int argc, char** argv) {
         }
         std::cout << " - " << block.payload.size() << " bytes\n";
     }
+    if (!info.schedule)
+        std::cout << "h24 schedule: unusable (" << info.schedule.error() << ")\n";
+    else if (*info.schedule) {
+        std::cout << "h24 schedule (local time):\n";
+        for (const auto& entry : **info.schedule) {
+            const std::chrono::hh_mm_ss time{entry.time};
+            std::cout << std::format("  {:02}:{:02}", time.hours().count(), time.minutes().count());
+            if (time.seconds().count() != 0)
+                std::cout << std::format(":{:02}", time.seconds().count());
+            std::cout << " -> item " << entry.itemId << '\n';
+        }
+    }
     if (!std::cout.flush()) {
         std::cerr << "Write HEIC summary: stdout write failed\n";
         return 1;
     }
+} catch (const std::exception& error) {
+    std::fputs("Inspect HEIC: ", stderr);
+    std::fputs(error.what(), stderr);
+    std::fputc('\n', stderr);
+    return 1;
 }

@@ -90,6 +90,15 @@ int main(int argc, char** argv) {
             require(image.info().imageCount == 2 && image.info().iccProfile.empty() && image.info().metadata.empty(), "expected secondary image source info");
             return 0;
         }
+        if (mode == "h24-frame-order") {
+            const auto primary = decodeFrame(argv[2], 0);
+            require(primary.info().primaryId == 2 && primary.info().selectedId == 2, "frame zero must still select the primary regardless of its schedule");
+            requirePixel(primary, 0, 0, BLACK);
+            const auto first = decodeFrame(argv[2], 1);
+            require(first.info().selectedId == 1, "frame one must still select the remaining item regardless of its schedule");
+            requirePixel(first, 0, 0, WHITE);
+            return 0;
+        }
         if (mode == "frame-order") {
             const auto primary = decodeFrame(argv[2], 0);
             require(primary.info().primaryId == 5 && primary.info().selectedId == 5, "frame zero must select the primary, not the lowest ID");

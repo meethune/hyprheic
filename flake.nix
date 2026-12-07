@@ -8,7 +8,24 @@
     { self, nixpkgs }:
     let
       eachSystem = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ];
-      pkgsFor = nixpkgs.legacyPackages;
+      h24Overlay = final: prev: {
+        # Keep this override private to hyprheic so Hyprland retains its original SDK.
+        hyprheicLibplist =
+          if prev.lib.versionAtLeast prev.libplist.version "2.8.1" then
+            prev.libplist
+          else
+            prev.libplist.overrideAttrs {
+              version = "2.8.1";
+              src = final.fetchFromGitHub {
+                owner = "libimobiledevice";
+                repo = "libplist";
+                rev = "2.8.1";
+                hash = "sha256-ZKFN8FVUNj3SiYY3lpFMYYBJ2Ji6hCxye69ROJO/pK0=";
+              };
+              preAutoreconf = "export RELEASE_VERSION=2.8.1";
+            };
+      };
+      pkgsFor = eachSystem (system: import nixpkgs { inherit system; overlays = [ h24Overlay ]; });
     in
     {
       packages = eachSystem (
@@ -28,9 +45,9 @@
                 ./tests
               ];
             };
-            nativeBuildInputs = [ pkgs.cmake pkgs.wrapGAppsHook4 ];
+            nativeBuildInputs = [ pkgs.cmake pkgs.pkg-config pkgs.wrapGAppsHook4 ];
             nativeCheckInputs = [ pkgs.dbus ];
-            buildInputs = [ pkgs.libheif pkgs.glib pkgs.gtk4 pkgs.json-glib ];
+            buildInputs = [ pkgs.libheif pkgs.glib pkgs.gtk4 pkgs.json-glib pkgs.libxml2 pkgs.hyprheicLibplist ];
             cmakeFlags = [ "-DHYPRHEIC_BUILD_SELECTOR=ON" ];
             dontWrapGApps = true;
             doCheck = true;

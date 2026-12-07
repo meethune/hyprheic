@@ -1,4 +1,6 @@
+#include <atomic>
 #include <cstdio>
+#include <ctime>
 #include <exception>
 #include <filesystem>
 #include <stdexcept>
@@ -495,6 +497,84 @@ static void deferredReplacements(const SFiles& files) {
     require(cursor() == 0, "unload saved an unapplied staged image");
 }
 
+static void timeFrames(const SFiles& files) {
+    using namespace std::chrono_literals;
+    const auto config = "{\"DP-1\":" + files.entry(R"(,"progress":"time","frame":1)") + '}';
+    files.write(config);
+    std::atomic<std::chrono::seconds> time{2h};
+    Hyprheic::CWallpaperLoader        loader{[&] { return files.settings(); }, {}, [&] { return time.load(); }};
+    const auto                        observe = [&](std::size_t frame) {
+        waitReady(loader);
+        const auto diagnostic = loader.dispatchReady([frame](const auto&, const auto& image) -> SWallpaperApplyResult {
+            expectFrame(image, frame);
+            require(!image->followingFrame, "time mode tried to save a cursor");
+            return {};
+        });
+        if (diagnostic)
+            throw std::runtime_error(diagnostic->detail);
+        std::ifstream     input{files.settings()};
+        const std::string bytes{std::istreambuf_iterator<char>{input}, {}};
+        require(bytes == config, "time mode changed the saved config");
+    };
+    loader.restore({"DP-1"});
+    observe(1); // Previous day's 22:00 still, the black primary.
+    for (const auto [clock, frame] : {std::pair{6h + 29min + 59s, 1U}, std::pair{6h + 30min + 0s, 0U}, std::pair{22h + 0s, 1U}}) {
+        time.store(clock);
+        const auto request = queue(loader, "hyprheic reload DP-1");
+        observe(frame);
+        require(loader.command(request, {}).starts_with("applied\n"), "time-mode reload did not apply");
+    }
+
+    for (const auto* name : {"plain.heic", "h24-invalid.heic", "h24-reordered.heic"}) {
+        const auto bad           = files.directory / name;
+        const auto invalidConfig = R"({"DP-1":{"path":")" + bad.string() + R"(","progress":"time"}})";
+        files.write(invalidConfig);
+        const auto request = queue(loader, "hyprheic reload DP-1");
+        waitReady(loader);
+        const auto error = loader.dispatchReady([](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("bad schedule published"); });
+        require(error && error->kind == eWallpaperDiagnostic::LOAD && error->detail.contains("h24 schedule"), "missing schedule load failure");
+        if (std::string_view{name} == "h24-reordered.heic")
+            require(error && error->detail.contains("ambiguous top-level image order"), "time mode did not reject ambiguous item order");
+        require(loader.command(request, {}).starts_with("failed "), "bad schedule did not fail request");
+        std::ifstream input{files.settings()};
+        require(std::string{std::istreambuf_iterator<char>{input}, {}} == invalidConfig, "failed schedule changed the saved config");
+    }
+}
+
+static void timeZoneChange(const SFiles& files) {
+    const auto now = std::time(nullptr);
+    std::tm    utc{};
+    require(gmtime_r(&now, &utc) != nullptr, "could not read UTC time for the timezone test");
+    files.write(R"({"DP-1":)" + files.entry(R"(,"progress":"time")") + '}');
+
+    // Each load owns its worker. Update the test process's environment only while no worker is alive.
+    const auto setZone = [&](int hour) {
+        const auto zone = "TST" + std::to_string(utc.tm_hour - hour);
+        require(setenv("TZ", zone.c_str(), 1) == 0, "could not set test timezone");
+    };
+    const auto load = [&](bool startup, std::uint8_t expected) {
+        Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }};
+        if (startup)
+            loader.restore({"DP-1"});
+        else
+            static_cast<void>(queue(loader, "hyprheic reload DP-1"));
+        waitReady(loader);
+        bool       applied = false;
+        const auto error   = loader.dispatchReady([&](const auto&, const auto& image) -> SWallpaperApplyResult {
+            require(image && !image->rgba.empty(), "scheduled wallpaper did not decode");
+            require(image->rgba.front() == expected, "time mode did not use the current process timezone");
+            applied = true;
+            return {};
+        });
+        require(!error && applied, "time mode did not publish the scheduled wallpaper");
+    };
+    setZone(2);
+    tzset();
+    load(true, 0);
+    setZone(12);
+    load(false, 255);
+}
+
 static void rejectFifo(const SFiles& files) {
     std::filesystem::remove(files.wallpaper());
     require(mkfifo(files.wallpaper().c_str(), 0600) == 0, "could not set up FIFO");
@@ -520,6 +600,12 @@ int main(int argc, char** argv) try {
         staticFrames(files);
     else if (mode == "random")
         randomFrames(files);
+    else if (mode == "time") {
+        for (const auto* name : {"plain.heic", "h24-invalid.heic", "h24-reordered.heic"})
+            std::filesystem::copy_file(std::filesystem::path{argv[2]}.parent_path() / name, files.directory / name);
+        timeFrames(files);
+    } else if (mode == "timezone")
+        timeZoneChange(files);
     else if (mode == "sequential")
         sequentialFrames(files);
     else if (mode == "sequential-retention")

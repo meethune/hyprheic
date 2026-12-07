@@ -18,6 +18,7 @@ namespace Hyprheic {
         STATIC,
         RANDOM,
         SEQUENTIAL,
+        TIME,
     };
 
     struct SWallpaperSelection {

@@ -188,8 +188,10 @@ static Hyprheic::TWallpaperSelections parseSelections(JsonObject* object, const 
                     setting.progress = eWallpaperProgress::RANDOM;
                 else if (mode == "sequential")
                     setting.progress = eWallpaperProgress::SEQUENTIAL;
+                else if (mode == "time")
+                    setting.progress = eWallpaperProgress::TIME;
                 else if (mode != "static")
-                    throw invalid("progress must be static, random or sequential");
+                    throw invalid("progress must be static, random, sequential or time");
             }
             if (frame && JSON_NODE_HOLDS_VALUE(frame) && json_node_get_value_type(frame) == G_TYPE_INT64 && std::in_range<std::size_t>(json_node_get_int(frame)))
                 setting.frame = static_cast<std::size_t>(json_node_get_int(frame));

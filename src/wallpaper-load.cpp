@@ -5,6 +5,7 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <ctime>
 #include <format>
 #include <limits>
 #include <memory>
@@ -42,7 +43,18 @@ static std::size_t randomIndex(std::size_t count) {
     return std::uniform_int_distribution<std::size_t>{0, count - 1}(source);
 }
 
-static std::expected<SDecodedWallpaper, std::string> decodeWallpaper(const SWallpaperSelection& setting, const CWallpaperLoader::TRandomFrame& randomFrame) {
+static std::chrono::seconds localTimeOfDay() {
+    const auto now = std::chrono::system_clock::to_time_t(std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
+    std::tm    local{};
+    // localtime_r does not refresh timezone state when it is already initialized.
+    tzset();
+    if (!localtime_r(&now, &local))
+        throw std::runtime_error("Read h24 schedule: local time unavailable");
+    return std::chrono::hours{local.tm_hour} + std::chrono::minutes{local.tm_min} + std::chrono::seconds{local.tm_sec};
+}
+
+static std::expected<SDecodedWallpaper, std::string> decodeWallpaper(const SWallpaperSelection& setting, const CWallpaperLoader::TRandomFrame& randomFrame,
+                                                                     const CWallpaperLoader::TLocalTime& localTime) {
     // Reopen the verified regular file by descriptor: a stale selection must not block on a FIFO,
     // including when its pathname is replaced between validation and libheif's open.
     const Hyprutils::OS::CFileDescriptor file{open(setting.path.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK)};
@@ -53,21 +65,24 @@ static std::expected<SDecodedWallpaper, std::string> decodeWallpaper(const SWall
         return std::unexpected("Read HEIC: expected a regular file");
 
     std::optional<std::size_t> followingFrame;
-    auto                       image = decodeHeicWallpaper(std::filesystem::path{"/proc/self/fd"} / std::to_string(file.get()), [&](std::size_t count) {
+    const auto                 path        = std::filesystem::path{"/proc/self/fd"} / std::to_string(file.get());
+    const auto                 selectFrame = [&](std::size_t count) {
         if (setting.progress == eWallpaperProgress::RANDOM)
             return randomFrame ? randomFrame(count) : randomIndex(count);
         const auto frame = setting.frame < count ? setting.frame : 0;
         if (setting.progress == eWallpaperProgress::SEQUENTIAL)
             followingFrame = (frame + 1) % count;
         return frame;
-    });
+    };
+    auto image =
+        setting.progress == eWallpaperProgress::TIME ? decodeHeicWallpaperAtTime(path, localTime ? localTime() : localTimeOfDay()) : decodeHeicWallpaper(path, selectFrame);
     if (!image)
         return std::unexpected(std::move(image.error()));
     return SDecodedWallpaper{setting, image->width, image->height, image->stride, std::move(image->rgba), followingFrame};
 }
 
-CWallpaperLoader::CWallpaperLoader(TConfigPath configPath, TRandomFrame randomFrame) :
-    m_configPath(std::move(configPath)), m_randomFrame(std::move(randomFrame)), m_event(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {
+CWallpaperLoader::CWallpaperLoader(TConfigPath configPath, TRandomFrame randomFrame, TLocalTime localTime) :
+    m_configPath(std::move(configPath)), m_randomFrame(std::move(randomFrame)), m_localTime(std::move(localTime)), m_event(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {
     if (!m_event.isValid())
         throw std::system_error(errno, std::generic_category(), "hyprheic: eventfd");
     m_worker = std::jthread{[this](std::stop_token stop) { run(stop); }};
@@ -320,7 +335,7 @@ void CWallpaperLoader::run(std::stop_token stop) {
             if (!config)
                 loaded = std::unexpected(SWallpaperDiagnostic{eWallpaperDiagnostic::CONFIG, job.id, {}, config.error()});
             else if (const auto entry = config->find(job.output); entry != config->end()) {
-                if (auto image = decodeWallpaper(entry->second, m_randomFrame); image)
+                if (auto image = decodeWallpaper(entry->second, m_randomFrame, m_localTime); image)
                     loaded = std::move(*image);
                 else
                     loaded = std::unexpected(SWallpaperDiagnostic{eWallpaperDiagnostic::LOAD, job.id, job.output, job.output + ": " + image.error()});

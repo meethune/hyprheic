@@ -1,5 +1,7 @@
 #pragma once
 
+#include "heic-schedule.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -39,6 +41,7 @@ namespace Hyprheic {
         std::vector<std::uint8_t>   iccProfile;
         std::optional<SNclxProfile> nclxProfile;
         std::vector<SMetadataBlock> metadata;
+        TH24Result                  schedule;
     };
 
     struct SPackedRgba {
@@ -64,9 +67,14 @@ namespace Hyprheic {
 
       private:
         CDecodedImage() = default;
+        friend std::expected<CDecodedImage, std::string> decodeHeic(const std::filesystem::path& path);
         friend std::expected<CDecodedImage, std::string> decodeHeicFrame(const std::filesystem::path& path, std::size_t frame);
         friend std::expected<SPackedRgba, std::string>   decodeHeicWallpaper(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels);
-        static std::expected<CDecodedImage, std::string> decodeFrame(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels);
+        friend std::expected<SPackedRgba, std::string>   decodeHeicWallpaperAtTime(const std::filesystem::path& path, std::chrono::seconds localTime);
+        static std::expected<CDecodedImage, std::string> decodeFrame(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels,
+                                                                     bool inspectSchedule = false, std::optional<std::chrono::seconds> localTime = {});
+        static std::expected<SPackedRgba, std::string>   decodeWallpaper(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels,
+                                                                         std::optional<std::chrono::seconds> localTime);
 
         struct SImageDeleter {
             bool ownsLibraryReference = false;
@@ -91,4 +99,5 @@ namespace Hyprheic {
     [[nodiscard]] std::expected<SPackedRgba, std::string> decodeHeicWallpaper(const std::filesystem::path& path, std::size_t frame, std::uint64_t maxPixels = WALLPAPER_MAX_PIXELS);
     [[nodiscard]] std::expected<SPackedRgba, std::string> decodeHeicWallpaper(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame,
                                                                               std::uint64_t maxPixels = WALLPAPER_MAX_PIXELS);
+    [[nodiscard]] std::expected<SPackedRgba, std::string> decodeHeicWallpaperAtTime(const std::filesystem::path& path, std::chrono::seconds localTime);
 }

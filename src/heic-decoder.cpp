@@ -4,6 +4,9 @@
 #include <libheif/heif_items.h>
 
 #include <algorithm>
+#include <array>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <new>
 #include <set>
@@ -83,6 +86,183 @@ namespace {
     // Cap application-owned payloads in addition to libheif's default limits.
     constexpr std::size_t MAX_METADATA_BYTES  = std::size_t{16} * 1024 * 1024;
     constexpr int         MAX_METADATA_BLOCKS = 4096;
+
+    using TImageHandle = std::unique_ptr<heif_image_handle, decltype(&heif_image_handle_release)>;
+
+    std::expected<std::vector<Hyprheic::SMetadataBlock>, std::string> readMetadata(const heif_image_handle* handle, std::size_t remaining, bool xmpOnly = false) {
+        const auto* filter = xmpOnly ? "mime" : nullptr;
+        const auto  count  = heif_image_handle_get_number_of_metadata_blocks(handle, filter);
+        if (count < 0 || count > MAX_METADATA_BLOCKS)
+            return std::unexpected("Read HEIC metadata: invalid block count");
+        std::vector<heif_item_id> ids(static_cast<std::size_t>(count));
+        if (count != 0 && heif_image_handle_get_list_of_metadata_block_IDs(handle, filter, ids.data(), count) != count)
+            return std::unexpected("Read HEIC metadata: incomplete block list");
+        std::vector<Hyprheic::SMetadataBlock> blocks;
+        for (const auto id : ids) {
+            const auto* type = heif_image_handle_get_metadata_type(handle, id);
+            if (!type)
+                return std::unexpected("Read HEIC metadata: missing block type");
+            const auto* contentType = heif_image_handle_get_metadata_content_type(handle, id);
+            if (xmpOnly && (!contentType || std::string_view{contentType} != "application/rdf+xml"))
+                continue;
+            const auto size = heif_image_handle_get_metadata_size(handle, id);
+            if (size > remaining)
+                return std::unexpected("Read HEIC metadata: total payload exceeds size limit");
+            remaining -= size;
+            Hyprheic::SMetadataBlock block{id, type, contentType ? contentType : "", std::vector<std::uint8_t>(size)};
+            std::uint8_t             empty = 0;
+            if (const auto error = heif_image_handle_get_metadata(handle, id, size ? block.payload.data() : &empty); error.code != heif_error_Ok)
+                return failure("Read HEIC metadata payload", error);
+            blocks.push_back(std::move(block));
+        }
+        return blocks;
+    }
+
+    // Use the same open file for libheif and the item-order check. Do not reopen a pathname
+    // that may now refer to a different wallpaper, or read the whole image into memory.
+    struct SHeicFile {
+        std::ifstream     stream;
+        std::int64_t      size = 0;
+
+        static SHeicFile& from(void* data) {
+            return *static_cast<SHeicFile*>(data);
+        }
+
+        static const heif_reader READER;
+
+        bool                     readAt(std::int64_t offset, std::span<std::uint8_t> bytes) {
+            return READER.seek(offset, this) == 0 && READER.read(bytes.data(), bytes.size(), this) == 0;
+        }
+    };
+
+    constexpr heif_reader SHeicFile::READER{
+        .reader_api_version = 1,
+        .get_position       = [](void* data) -> std::int64_t { return from(data).stream.tellg(); },
+        .read =
+            [](void* buffer, std::size_t bytes, void* data) {
+                if (!std::in_range<std::streamsize>(bytes))
+                    return 1;
+                return from(data).stream.read(static_cast<char*>(buffer), static_cast<std::streamsize>(bytes)) ? 0 : 1;
+            },
+        .seek =
+            [](std::int64_t position, void* data) {
+                auto& file = from(data);
+                if (position < 0 || position > file.size)
+                    return 1;
+                file.stream.clear();
+                return file.stream.seekg(position) ? 0 : 1;
+            },
+        .wait_for_file_size = [](std::int64_t target,
+                                 void* data) { return target >= 0 && target <= from(data).size ? heif_reader_grow_status_size_reached : heif_reader_grow_status_size_beyond_eof; },
+    };
+
+    std::uint64_t readBoxInteger(std::span<const std::uint8_t> bytes) {
+        std::uint64_t value = 0;
+        for (const auto byte : bytes)
+            value = (value << 8U) | byte;
+        return value;
+    }
+
+    struct SBox {
+        std::uint32_t type;
+        std::int64_t  body;
+        std::int64_t  end;
+    };
+
+    std::optional<SBox> readBox(SHeicFile& file, std::int64_t start, std::int64_t end) {
+        std::array<std::uint8_t, 8> bytes{};
+        if (end - start < std::ssize(bytes) || !file.readAt(start, bytes))
+            return {};
+        const auto type = static_cast<std::uint32_t>(readBoxInteger(std::span{bytes}.last<4>()));
+        auto       size = readBoxInteger(std::span{bytes}.first<4>());
+        auto       head = std::ssize(bytes);
+        if (size == 1) {
+            if (end - start < 2 * head || !file.readAt(start + head, bytes))
+                return {};
+            size = readBoxInteger(bytes);
+            head *= 2;
+        } else if (size == 0)
+            size = static_cast<std::uint64_t>(end - start);
+        if (std::cmp_less(size, head) || std::cmp_greater(size, end - start))
+            return {};
+        return SBox{type, start + head, start + static_cast<std::int64_t>(size)};
+    }
+
+    std::optional<SBox> findBox(SHeicFile& file, std::int64_t start, std::int64_t end, std::uint32_t type) {
+        std::optional<SBox> found;
+        for (unsigned scanned = 0; start < end; ++scanned) {
+            if (scanned == 4096)
+                return {};
+            const auto box = readBox(file, start, end);
+            if (!box)
+                return {};
+            if (box->type == type) {
+                if (found)
+                    return {};
+                found = box;
+            }
+            start = box->end;
+        }
+        return found;
+    }
+
+    std::expected<void, std::string> checkH24ItemOrder(SHeicFile& file, std::span<const heif_item_id> sortedIds) {
+        constexpr auto              META = heifFourcc('m', 'e', 't', 'a');
+        constexpr auto              IINF = heifFourcc('i', 'i', 'n', 'f');
+        constexpr auto              INFE = heifFourcc('i', 'n', 'f', 'e');
+        const auto                  meta = findBox(file, 0, file.size, META);
+        const auto                  info = meta && meta->end - meta->body >= 4 ? findBox(file, meta->body + 4, meta->end, IINF) : std::nullopt;
+        std::array<std::uint8_t, 8> bytes{};
+        if (!info || info->end - info->body < 6 || !file.readAt(info->body, std::span{bytes}.first<6>()))
+            return std::unexpected("cannot verify top-level image order");
+        const auto headerWidth = bytes[0] == 0 ? 6 : 8;
+        if (info->end - info->body < headerWidth || (headerWidth == 8 && !file.readAt(info->body, bytes)))
+            return std::unexpected("cannot verify top-level image order");
+        const auto  entries = readBoxInteger(std::span{bytes}.subspan(4, static_cast<std::size_t>(headerWidth - 4)));
+        auto        cursor  = info->body + headerWidth;
+        std::size_t matched = 0;
+        if (entries > 65'536)
+            return std::unexpected("cannot verify top-level image order");
+        for (std::uint64_t i = 0; i < entries; ++i) {
+            const auto entry = readBox(file, cursor, info->end);
+            if (!entry || entry->type != INFE || entry->end - entry->body < 6 || !file.readAt(entry->body, std::span{bytes}.first<6>()))
+                return std::unexpected("cannot verify top-level image order");
+            const auto version = bytes[0];
+            if (version > 3 || (version == 3 && (entry->end - entry->body < 8 || !file.readAt(entry->body, bytes))))
+                return std::unexpected("cannot verify top-level image order");
+            const auto id = static_cast<heif_item_id>(readBoxInteger(std::span{bytes}.subspan(4, version == 3 ? 4U : 2U)));
+            if (std::ranges::binary_search(sortedIds, id)) {
+                if (matched == sortedIds.size() || id != sortedIds[matched])
+                    return std::unexpected("ambiguous top-level image order");
+                ++matched;
+            }
+            cursor = entry->end;
+        }
+        if (cursor != info->end || matched != sortedIds.size())
+            return std::unexpected("cannot verify top-level image order");
+        return {};
+    }
+
+    Hyprheic::TH24Result readContainerSchedule(heif_context* context, SHeicFile& file, std::span<const Hyprheic::SMetadataBlock> metadata, int imageCount) {
+        if (std::ranges::none_of(metadata, [](const auto& block) { return block.contentType == "application/rdf+xml"; }))
+            return {};
+        std::vector<heif_item_id> imageIds(static_cast<std::size_t>(imageCount));
+        if (heif_context_get_list_of_top_level_image_IDs(context, imageIds.data(), imageCount) != imageCount)
+            return std::unexpected("incomplete top-level image list");
+        // Accept h24 indices only where item-info order and numeric order agree. libheif
+        // supplies the still IDs, excluding auxiliary images and grid inputs.
+        std::ranges::sort(imageIds);
+        auto schedule = Hyprheic::readH24Schedule(metadata, imageIds);
+        if (schedule && *schedule) {
+            const auto position = SHeicFile::READER.get_position(&file);
+            const auto order    = checkH24ItemOrder(file, imageIds);
+            if (SHeicFile::READER.seek(position, &file) != 0)
+                return std::unexpected("cannot restore HEIC reader position");
+            if (!order)
+                return std::unexpected(order.error());
+        }
+        return schedule;
+    }
 }
 
 static bool fitsPixelBudget(int width, int height, std::uint64_t maxPixels) {
@@ -119,19 +299,21 @@ namespace Hyprheic {
     }
 
     std::expected<CDecodedImage, std::string> decodeHeic(const std::filesystem::path& path) {
-        return decodeHeicFrame(path, 0);
+        return CDecodedImage::decodeFrame(path, [](std::size_t) { return 0; }, 0, true);
     }
 
     std::expected<CDecodedImage, std::string> decodeHeicFrame(const std::filesystem::path& path, std::size_t frame) {
         return CDecodedImage::decodeFrame(path, [frame](std::size_t) { return frame; }, 0);
     }
 
-    std::expected<CDecodedImage, std::string> CDecodedImage::decodeFrame(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels) try {
+    std::expected<CDecodedImage, std::string> CDecodedImage::decodeFrame(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels,
+                                                                         bool inspectSchedule, std::optional<std::chrono::seconds> localTime) try {
         if (path.empty() || path.native().contains('\0'))
             return std::unexpected("Read HEIC: invalid path");
         if (const auto error = heif_init(nullptr); error.code != heif_error_Ok)
             return failure("Initialize libheif", error);
         SLibrarySession                                                   session;
+        SHeicFile                                                         file;
         const std::unique_ptr<heif_context, decltype(&heif_context_free)> context{heif_context_alloc(), heif_context_free};
         if (!context)
             return std::unexpected("Allocate HEIC context: out of memory");
@@ -140,18 +322,46 @@ namespace Hyprheic {
             auto& limit = heif_context_get_security_limits(context.get())->max_image_size_pixels;
             limit       = limit == 0 ? maxPixels : std::min(limit, maxPixels);
         }
-        if (const auto error = heif_context_read_from_file(context.get(), path.c_str(), nullptr); error.code != heif_error_Ok)
+        if (inspectSchedule || localTime) {
+            file.stream.open(path, std::ios::binary | std::ios::ate);
+            file.size = file.stream.tellg();
+            if (file.size < 0 || !file.stream.seekg(0))
+                return std::unexpected("Read HEIC: could not open or seek file");
+        }
+        const auto error = (inspectSchedule || localTime) ? heif_context_read_from_reader(context.get(), &SHeicFile::READER, &file, nullptr) :
+                                                            heif_context_read_from_file(context.get(), path.c_str(), nullptr);
+        if (error.code != heif_error_Ok)
             return failure("Read HEIC", error);
 
-        const auto   imageCount = heif_context_get_number_of_top_level_images(context.get());
+        const auto imageCount = heif_context_get_number_of_top_level_images(context.get());
         if (imageCount <= 0)
             return std::unexpected("Find primary HEIC image: invalid image count");
-        const auto   frame     = selectFrame(static_cast<std::size_t>(imageCount));
-        const auto   imageName = frame == 0 ? "primary HEIC image" : "HEIC frame " + std::to_string(frame);
+        const auto   frame     = localTime ? 0 : selectFrame(static_cast<std::size_t>(imageCount));
+        const auto   imageName = localTime ? "h24 HEIC still" : (frame == 0 ? "primary HEIC image" : "HEIC frame " + std::to_string(frame));
 
         heif_item_id selectedId = 0;
         heif_item_id primaryId  = 0;
-        if (frame != 0) {
+        if (localTime) {
+            heif_image_handle* rawPrimary = nullptr;
+            const auto         error      = heif_context_get_primary_image_handle(context.get(), &rawPrimary);
+            const TImageHandle primary{rawPrimary, heif_image_handle_release};
+            if (error.code != heif_error_Ok)
+                return failure("Find h24 primary image", error);
+            if (!primary)
+                return std::unexpected("Read h24 schedule: no primary image");
+            primaryId     = heif_image_handle_get_item_id(primary.get());
+            auto metadata = readMetadata(primary.get(), MAX_METADATA_BYTES, true);
+            if (!metadata)
+                return std::unexpected("Read h24 schedule: " + metadata.error());
+            auto schedule = readContainerSchedule(context.get(), file, *metadata, imageCount);
+            if (!schedule)
+                return std::unexpected("Read h24 schedule: " + schedule.error());
+            if (!*schedule)
+                return std::unexpected("Read h24 schedule: no supported timetable");
+            const auto& entries = **schedule;
+            const auto  next    = std::ranges::upper_bound(entries, *localTime, {}, &SH24Entry::time);
+            selectedId          = next == entries.begin() ? entries.back().itemId : std::prev(next)->itemId;
+        } else if (frame != 0) {
             if (std::cmp_greater_equal(frame, imageCount))
                 return std::unexpected("Find " + imageName + ": out of range (" + std::to_string(imageCount) + " top-level images)");
             if (const auto error = heif_context_get_primary_image_ID(context.get(), &primaryId); error.code != heif_error_Ok)
@@ -171,17 +381,17 @@ namespace Hyprheic {
 
         heif_image_handle* rawHandle = nullptr;
         const auto         handleError =
-            frame == 0 ? heif_context_get_primary_image_handle(context.get(), &rawHandle) : heif_context_get_image_handle(context.get(), selectedId, &rawHandle);
-        const std::unique_ptr<heif_image_handle, decltype(&heif_image_handle_release)> handle{rawHandle, heif_image_handle_release};
+            !localTime && frame == 0 ? heif_context_get_primary_image_handle(context.get(), &rawHandle) : heif_context_get_image_handle(context.get(), selectedId, &rawHandle);
+        const TImageHandle handle{rawHandle, heif_image_handle_release};
         if (handleError.code != heif_error_Ok)
             return failure("Find " + imageName, handleError);
         if (!handle)
             return std::unexpected("Find " + imageName + ": missing handle");
 
-        if (frame == 0)
+        if (!localTime && frame == 0)
             primaryId = selectedId = heif_image_handle_get_item_id(handle.get());
-        if (const auto format = checkHevcImage(context.get(), selectedId, frame == 0); !format) {
-            const auto prefix = frame == 0 ? "Read HEIC: " : "Read " + imageName + ": ";
+        if (const auto format = checkHevcImage(context.get(), selectedId, selectedId == primaryId); !format) {
+            const auto prefix = !localTime && frame == 0 ? "Read HEIC: " : "Read " + imageName + ": ";
             return std::unexpected(prefix + format.error());
         }
         if (maxPixels != 0 && !fitsPixelBudget(heif_image_handle_get_width(handle.get()), heif_image_handle_get_height(handle.get()), maxPixels))
@@ -238,33 +448,12 @@ namespace Hyprheic {
         else if (nclxError.code != heif_error_Color_profile_does_not_exist)
             return failure("Read HEIC NCLX profile", nclxError);
 
-        const auto count = heif_image_handle_get_number_of_metadata_blocks(handle.get(), nullptr);
-        if (count < 0 || count > MAX_METADATA_BLOCKS)
-            return std::unexpected("Read HEIC metadata: invalid block count");
-        std::vector<heif_item_id> ids(static_cast<std::size_t>(count));
-        if (count != 0 && heif_image_handle_get_list_of_metadata_block_IDs(handle.get(), nullptr, ids.data(), count) != count)
-            return std::unexpected("Read HEIC metadata: incomplete block list");
-
-        auto remaining = MAX_METADATA_BYTES - iccSize;
-        for (const auto id : ids) {
-            SMetadataBlock block;
-            block.id         = id;
-            const char* type = heif_image_handle_get_metadata_type(handle.get(), id);
-            if (!type)
-                return std::unexpected("Read HEIC metadata: missing block type");
-            block.type = type;
-            if (const char* contentType = heif_image_handle_get_metadata_content_type(handle.get(), id))
-                block.contentType = contentType;
-            const auto size = heif_image_handle_get_metadata_size(handle.get(), id);
-            if (size > remaining)
-                return std::unexpected("Read HEIC metadata: total payload exceeds size limit");
-            remaining -= size;
-            block.payload.resize(size);
-            std::uint8_t empty = 0;
-            if (const auto error = heif_image_handle_get_metadata(handle.get(), id, size ? block.payload.data() : &empty); error.code != heif_error_Ok)
-                return failure("Read HEIC metadata payload", error);
-            info.metadata.push_back(std::move(block));
-        }
+        auto metadata = readMetadata(handle.get(), MAX_METADATA_BYTES - iccSize);
+        if (!metadata)
+            return std::unexpected(std::move(metadata.error()));
+        info.metadata = std::move(*metadata);
+        if (inspectSchedule)
+            info.schedule = readContainerSchedule(context.get(), file, info.metadata, imageCount);
         // The decoded image outlives the file context and holds this init reference.
         result.m_image.get_deleter().ownsLibraryReference = std::exchange(session.active, false);
         return result;
@@ -274,10 +463,19 @@ namespace Hyprheic {
         return decodeHeicWallpaper(path, [frame](std::size_t) { return frame; }, maxPixels);
     }
 
-    std::expected<SPackedRgba, std::string> decodeHeicWallpaper(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels) try {
+    std::expected<SPackedRgba, std::string> decodeHeicWallpaper(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels) {
+        return CDecodedImage::decodeWallpaper(path, selectFrame, maxPixels, std::nullopt);
+    }
+
+    std::expected<SPackedRgba, std::string> decodeHeicWallpaperAtTime(const std::filesystem::path& path, std::chrono::seconds localTime) {
+        return CDecodedImage::decodeWallpaper(path, {}, WALLPAPER_MAX_PIXELS, localTime);
+    }
+
+    std::expected<SPackedRgba, std::string> CDecodedImage::decodeWallpaper(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels,
+                                                                           std::optional<std::chrono::seconds> localTime) try {
         if (maxPixels == 0)
             return std::unexpected("Decode HEIC wallpaper: pixel budget must be positive");
-        auto image = CDecodedImage::decodeFrame(path, selectFrame, std::min(maxPixels, WALLPAPER_MAX_PIXELS));
+        auto image = decodeFrame(path, selectFrame, std::min(maxPixels, WALLPAPER_MAX_PIXELS), false, localTime);
         if (!image)
             return std::unexpected(std::move(image.error()));
 

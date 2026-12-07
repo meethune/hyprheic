@@ -50,11 +50,12 @@ namespace Hyprheic {
     // The public API belongs to the compositor thread. The worker owns no compositor objects.
     class CWallpaperLoader {
       public:
-        using TConfigPath = std::function<std::filesystem::path()>;
+        using TConfigPath  = std::function<std::filesystem::path()>;
         using TRandomFrame = std::function<std::size_t(std::size_t)>;
+        using TLocalTime   = std::function<std::chrono::seconds()>;
         using TApply       = std::function<SWallpaperApplyResult(const std::string&, std::optional<SDecodedWallpaper>&)>;
 
-        explicit CWallpaperLoader(TConfigPath configPath = selectionConfigPath, TRandomFrame randomFrame = {});
+        explicit CWallpaperLoader(TConfigPath configPath = selectionConfigPath, TRandomFrame randomFrame = {}, TLocalTime localTime = {});
         ~CWallpaperLoader();
 
         int         fd() const;
@@ -122,6 +123,7 @@ namespace Hyprheic {
 
         TConfigPath                    m_configPath;
         TRandomFrame                   m_randomFrame;
+        TLocalTime                     m_localTime;
         Hyprutils::OS::CFileDescriptor m_event;
         std::mutex                     m_mutex;
         std::condition_variable_any    m_ready;

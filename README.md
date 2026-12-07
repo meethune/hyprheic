@@ -6,9 +6,10 @@ hyprheic is a Hyprland plugin that renders HEIC wallpapers per output. It restor
 
 - [Hyprland](https://github.com/hyprwm/Hyprland), with development headers for the **exact build** of the running compositor. The initial target is [v0.57.2](https://github.com/hyprwm/Hyprland/tree/v0.57.2). The plugin checks the compositor build hash at load time; a matching release number alone is not enough. Use the same compiler and C++ standard library as the target compositor.
 - [libheif](https://github.com/strukturag/libheif), with development headers and an HEVC decoder (such as libde265) for HEIC inputs.
+- libxml2 2.13+, libplist 2.8.1+, and GLib development files to read embedded `h24` schedules. The libplist minimum includes limits on nesting and reference expansion when parsing binary plists.
 - JSON-GLib 1.10+ development files for the shared per-output settings, plus CMake 3.30+, `pkg-config`, Make or another supported CMake generator, and a C++26 compiler. The upstream v0.57.2 Nix build uses GCC 16.
 
-On Kali, the packages to review are `hyprland`, `hyprland-dev`, `libheif-dev`, and `libjson-glib-dev`. The `hyprland` package includes `hyprpm`; its header build also requires `hyprwayland-scanner` and the Hyprland source-build prerequisites. Having the libheif runtime or `heif-dec` installed is not enough to compile the plugin.
+On Kali, the packages to review are `hyprland`, `hyprland-dev`, `libheif-dev`, `libxml2-dev`, `libplist-dev`, `libglib2.0-dev`, and `libjson-glib-dev`. The `hyprland` package includes `hyprpm`; its header build also requires `hyprwayland-scanner` and the Hyprland source-build prerequisites. Having the libheif runtime or `heif-dec` installed is not enough to compile the plugin.
 
 The optional selector also requires the GTK 4 and GIO development packages and a running desktop FileChooser portal. The compositor module does not link against GTK.
 
@@ -65,6 +66,10 @@ With the default `BUILD_TESTING=ON` build above, run:
 
 Substitute any local HEIC path. The tool decodes only the primary image to RGBA8 and prints its item ID, dimensions, row stride, source depth and alpha, color profiles, and metadata block types and sizes after closing the file. It does not print raw pixels or metadata, export an image, or need a running compositor. The example file is local and optional; CTest uses the generated files in `tests/fixtures/`. To install the inspector without the selector, configure CMake with `-DHYPRHEIC_BUILD_INSPECTOR=ON`, even with `BUILD_TESTING=OFF`.
 
+If the primary image has an Apple `h24` timetable, the summary shows the local times and corresponding HEIF item IDs in time order. Those IDs are not public `frame` indices. An unusable timetable is reported without failing inspection of an otherwise decodable image.
+
+`h24` currently requires the order of the top-level stills in the HEIC item-info box to match ascending item-ID order. If those orders disagree, the inspector reports an ambiguous schedule instead of guessing. This does not change public frame numbering.
+
 ## Select a wallpaper
 
 With `hyprheic-select` on the Hyprland session's `PATH`, add this opt-in bind to `hyprland.lua`:
@@ -101,6 +106,7 @@ hyprctl hyprheic status "$request_id"  # Use the entire token after "queued ".
 - `static` uses the configured `frame`, falling back to `0` for a missing or invalid index. It does not update the config.
 - `random` picks a random frame without updating the config. It can pick the same frame twice.
 - `sequential` starts at `0` when no index is saved. After applying the frame, it saves the next index in `frame`, wrapping to `0` after the last frame. Failed or superseded loads do not advance it.
+- Set `"progress": "time"` to use the file's embedded `h24` timetable. On startup or reload, it picks the latest entry at or before the current local time, or the previous day's last entry if the first time has not arrived. It ignores `frame` and does not rewrite the settings. If the timetable is missing or unusable, the load fails and the last working wallpaper stays visible. Time passing does not trigger a reload.
 
 A positive `fade` blends an already displayed wallpaper into a new file or frame on that output. Each wallpaper keeps its scaling, and letterbox bars fade with the image. An output's first wallpaper, or a replacement with `fade: 0`, appears without a fade.
 
@@ -120,7 +126,7 @@ Hyprland's `render:xp_mode` skips the wallpaper pass on normal workspaces. Leave
 
 ## Packaging
 
-- **hyprpm (non-Nix):** `hyprpm.toml` uses the same CMake build with Unix Makefiles, so it requires `make`. Once the repository is committed and accessible to `hyprpm`, add it with `hyprpm add <repository-url>` and enable `hyprheic`. The compositor SDK, libheif, and JSON-GLib development files must resolve through `pkg-config` in the build environment. This installs the module only. For the companion tools, configure the shared CMake build with `-DHYPRHEIC_BUILD_SELECTOR=ON`, build, and run `cmake --install` with your chosen prefix. Both executables go into that prefix's `bin/`.
+- **hyprpm (non-Nix):** `hyprpm.toml` uses the same CMake build with Unix Makefiles, so it requires `make`. Once the repository is committed and accessible to `hyprpm`, add it with `hyprpm add <repository-url>` and enable `hyprheic`. The development dependencies listed above must resolve through `pkg-config` in the build environment. This installs the module only. For the companion tools, configure the shared CMake build with `-DHYPRHEIC_BUILD_SELECTOR=ON`, build, and run `cmake --install` with your chosen prefix. Both executables go into that prefix's `bin/`.
 - **Nix:** The flake uses the Hyprland package and toolchain from its locked Nixpkgs, without the upstream Hyprland overlay. When consuming this flake from a NixOS flake that also uses Nixpkgs Hyprland, set `hyprheic.inputs.nixpkgs.follows = "nixpkgs"` to share the same input.
 
 ```sh
@@ -130,6 +136,8 @@ nix develop --no-update-lock-file 'path:.'
 ```
 
 On `rednix`, dry-run the package build first by adding `--dry-run` to the `nix build` command. Proceed only if the plan builds `hyprheic` alone and fetches any missing dependencies prebuilt. If the lock and host move out of sync, check that the selected Hyprland package matches the installed compositor before using the plugin.
+
+When the pinned Nixpkgs provides libplist older than 2.8.1, the flake overlays libplist 2.8.1 for `hyprheic` only, leaving the Hyprland SDK unchanged. If that library is not available prebuilt on `rednix`, stop unless the operator explicitly approves building it there.
 
 The BSD 3-Clause [license](LICENSE) and build conventions follow [Hyprland](https://github.com/hyprwm/Hyprland) and [hyprland-plugins](https://github.com/hyprwm/hyprland-plugins).
 
