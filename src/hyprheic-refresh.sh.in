@@ -1,0 +1,49 @@
+#!@HYPRHEIC_BASH@
+set -euo pipefail
+export LC_ALL=C
+
+fail() {
+    printf 'hyprheic: %s\n' "$1" >&2
+    exit 1
+}
+
+if [[ ${1:-} != --worker ]]; then
+    # Only report success once the watchdog confirms the worker finished in time.
+    if "@HYPRHEIC_TIMEOUT@" --kill-after=1s @refresh_deadline@ "@HYPRHEIC_BASH@" "$0" --worker; then
+        printf 'hyprheic: scheduled refresh completed\n'
+        exit 0
+    else
+        case $? in
+            124|137) fail 'timed out waiting for refresh' ;;
+            *) exit 1 ;;
+        esac
+    fi
+fi
+
+signature=${HYPRHEIC_INSTANCE_SIGNATURE:-}
+[[ -n $signature ]] || fail 'no Hyprland instance selected'
+[[ $signature =~ ^([[:xdigit:]]{40}|unknown)_[0-9]+_[0-9]+$ ]] || fail 'invalid Hyprland instance signature'
+
+ipc() {
+    # Keep hyprctl in the outer watchdog's process group.
+    "@HYPRHEIC_TIMEOUT@" --foreground --kill-after=1s @refresh_ipc_timeout@ "@refresh_hyprctl@" -i "$signature" hyprheic "$1"
+}
+
+reply=$(ipc refresh) || fail 'refresh request could not be sent'
+[[ $reply =~ ^queued\ ([0-9a-f]{32}:([1-9][0-9]{0,19}))$ ]] || fail "refresh request was rejected: $reply"
+token=${BASH_REMATCH[1]}
+sequence=${BASH_REMATCH[2]}
+if [[ ${#sequence} == 20 && $sequence > 18446744073709551615 ]]; then
+    fail "refresh request was rejected: $reply"
+fi
+
+while true; do
+    reply=$(ipc "status $token") || fail 'could not query refresh status'
+    case $reply in
+        refreshed) exit 0 ;;
+        pending) "@HYPRHEIC_SLEEP@" 0.2 ;;
+        'failed '*) fail "$reply" ;;
+        superseded) fail 'refresh was superseded' ;;
+        *) fail "unexpected refresh status: $reply" ;;
+    esac
+done

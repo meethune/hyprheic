@@ -1,0 +1,7 @@
+[Unit]
+Description=Refresh scheduled HEIC wallpapers in the selected Hyprland session
+
+[Service]
+Type=oneshot
+ExecStart="@CMAKE_INSTALL_FULL_LIBEXECDIR@/hyprheic-refresh"
+TimeoutStartSec=35s

@@ -129,7 +129,9 @@ namespace {
                                                                 .handler =
                                                                     [this](const IPC::Socket1::SRequest& request) {
                                                                         const auto outputs =
-                                                                            request.command.starts_with("hyprheic reload") ? connectedOutputs() : std::vector<std::string>{};
+                                                                            request.command.starts_with("hyprheic reload") || request.command == "hyprheic refresh" ?
+                                                                            connectedOutputs() :
+                                                                            std::vector<std::string>{};
                                                                         return m_loader.command(request.command, outputs);
                                                                     },
                                                             });

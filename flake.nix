@@ -45,10 +45,18 @@
                 ./tests
               ];
             };
-            nativeBuildInputs = [ pkgs.cmake pkgs.pkg-config pkgs.wrapGAppsHook4 ];
+            nativeBuildInputs = [ pkgs.bash pkgs.cmake pkgs.coreutils pkgs.pkg-config pkgs.wrapGAppsHook4 ];
             nativeCheckInputs = [ pkgs.dbus ];
             buildInputs = [ pkgs.libheif pkgs.glib pkgs.gtk4 pkgs.json-glib pkgs.libxml2 pkgs.hyprheicLibplist ];
-            cmakeFlags = [ "-DHYPRHEIC_BUILD_SELECTOR=ON" ];
+            cmakeFlags = [
+              "-DHYPRHEIC_BUILD_SELECTOR=ON"
+              "-DHYPRHEIC_INSTALL_SCHEDULER=ON"
+              "-DHYPRHEIC_HYPRCTL=${pkgs.hyprland}/bin/hyprctl"
+              "-DHYPRHEIC_BASH=${pkgs.bash}/bin/bash"
+              "-DHYPRHEIC_TIMEOUT=${pkgs.coreutils}/bin/timeout"
+              "-DHYPRHEIC_SLEEP=${pkgs.coreutils}/bin/sleep"
+              "-DHYPRHEIC_SYSTEMD_USER_DIR=lib/systemd/user"
+            ];
             dontWrapGApps = true;
             doCheck = true;
             checkPhase = ''
@@ -58,6 +66,9 @@
             '';
             postInstall = ''
               test -f "$out/lib/libhyprheic.so"
+              test -x "$out/libexec/hyprheic-refresh"
+              test -f "$out/lib/systemd/user/hyprheic-refresh.timer"
+              grep -Fx "ExecStart=\"$out/libexec/hyprheic-refresh\"" "$out/lib/systemd/user/hyprheic-refresh.service"
               mkdir -p "$tools/bin"
               mv "$out/bin/heic-inspect" "$out/bin/hyprheic-select" "$tools/bin/"
               rmdir "$out/bin"

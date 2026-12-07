@@ -1,6 +1,6 @@
 # hyprheic
 
-hyprheic is a Hyprland plugin that renders HEIC wallpapers per output. It restores saved selections when loaded and applies new selections from its companion file picker. Automatic switching is not implemented.
+hyprheic is a Hyprland plugin that renders HEIC wallpapers per output. It restores saved selections when loaded and applies new selections from its companion file picker. An optional systemd user timer refreshes displays that use an embedded time-of-day schedule.
 
 ## Dependencies
 
@@ -108,6 +108,8 @@ hyprctl hyprheic status "$request_id"  # Use the entire token after "queued ".
 - `sequential` uses a saved `frame`, including `0`. If `frame` is omitted, it reads the desktop's light/dark preference from the Settings portal and uses the matching still from supported Apple `apr` or `h24.ap` metadata. Without an unambiguous match it starts at `0`. After applying a frame, it saves the next public index in `frame`, wrapping to `0` after the last frame. Failed or superseded loads do not advance it. The picker omits `frame` when changing to a different file in sequential mode. To reseed an existing selection, remove `frame` while no load or save is pending, then reload the output. Theme changes do not automatically reload or reseed a wallpaper.
 - Set `"progress": "time"` to use the file's embedded `h24` timetable. On startup or reload, it picks the latest entry at or before the current local time, or the previous day's last entry if the first time has not arrived. It ignores `frame` and does not rewrite the settings. If the timetable is missing or unusable, the load fails and the last working wallpaper stays visible. Time passing does not trigger a reload.
 
+`hyprctl hyprheic refresh` checks only connected, independent `time` outputs. It skips unchanged stills without replacing their textures or restarting a fade, and leaves other modes and saved selections alone. Like `reload`, it returns a queue token for `hyprheic status`, or `busy` if a previous refresh is still pending. `refreshed` means the check finished without errors, including when no replacement was needed; it does not mean a new frame has been presented. If an output fails, the status reports the failure even if another output updated successfully.
+
 A positive `fade` blends an already displayed wallpaper into a new file or frame on that output. Each wallpaper keeps its scaling, and letterbox bars fade with the image. An output's first wallpaper, or a replacement with `fade: 0`, appears without a fade.
 
 If another replacement is ready while a fade is running, only the latest pending replacement can apply after the current fade. It stays `pending` until adopted, which can outlast the chooser's wait. `applied` and sequential frame saves do not wait for that replacement's own fade to finish.
@@ -143,4 +145,20 @@ The BSD 3-Clause [license](LICENSE) and build conventions follow [Hyprland](http
 
 ## Wallpaper scheduling
 
-Keep scheduling outside the compositor: a systemd **user** timer will trigger a one-shot service that selects the wallpaper for the current time and tells the running Hyprland instance to apply it. No standalone daemon. Ship the units once the plugin has a working command to apply a wallpaper; the build and packaging paths must not enable them automatically. Before implementing time-based switching, decide how the first supported wallpaper format maps the time of day to a HEIF image item, and use representative fixtures to verify it.
+The optional systemd **user** timer runs a one-shot once a minute. It targets one explicitly selected Hyprland session, then lets the plugin resolve each connected `time` output's own `h24` timetable. Missed transitions are not replayed; the next check uses the current local time. The timer does not start a daemon or enable itself.
+
+For CMake, configure with `-DHYPRHEIC_INSTALL_SCHEDULER=ON` and the final `CMAKE_INSTALL_PREFIX` (the service embeds the helper's installed path). The option requires `hyprctl`, Bash, and GNU `timeout` and `sleep`. Install into a systemd user unit search path or set `HYPRHEIC_SYSTEMD_USER_DIR` to one; `systemd-analyze --user unit-paths` lists the paths. `hyprpm` does not install these units. For Nix, the `hyprheic` package ships both units under `lib/systemd/user/`; expose those files to the user manager through your configuration, or link both files from a stable installed package path with `systemctl --user link`. Neither option needs the selector.
+
+In a terminal **inside the intended Hyprland session**, with `hyprheic` already loaded and at least one `progress: "time"` selection, register that session and run the one-shot before enabling the timer:
+
+```sh
+test -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" &&
+  systemctl --user set-environment "HYPRHEIC_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE"
+systemctl --user daemon-reload
+systemctl --user start hyprheic-refresh.service
+journalctl --user -u hyprheic-refresh.service -n 20 --no-pager
+```
+
+Look for `scheduled refresh completed` and check the affected wallpaper. Completion includes an unchanged check and does not confirm pixels were presented. The service does not fall back when the selected session ends. Register again after a compositor restart; if automating registration at login, do it only in the intended desktop, not a nested instance. The user manager holds one target per user.
+
+After verifying the one-shot, opt in with `systemctl --user enable --now hyprheic-refresh.timer`. Check the next trigger with `systemctl --user list-timers hyprheic-refresh.timer`. To stop scheduling, use `systemctl --user disable --now hyprheic-refresh.timer` and optionally clear the saved session target using `systemctl --user unset-environment HYPRHEIC_INSTANCE_SIGNATURE`.

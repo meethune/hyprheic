@@ -3,6 +3,7 @@
 #include <ctime>
 #include <exception>
 #include <filesystem>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -614,6 +615,119 @@ static void timeFrames(const SFiles& files) {
     }
 }
 
+static void scheduledRefresh(const SFiles& files) {
+    using namespace std::chrono_literals;
+    const auto config = R"({"DP-1":)" + files.entry(R"(,"progress":"time","frame":1)") + R"(,"DP-2":)" + files.entry(R"(,"progress":"sequential","frame":0)") + R"(,"DP-3":)" +
+        files.entry(R"(,"progress":"random")") + R"(,"DP-4":)" + files.entry() + '}';
+    files.write(config);
+    Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }, {}, [] { return 6h + 30min; }};
+    const auto                 request = queue(loader, "hyprheic refresh", {"DP-1", "DP-2", "DP-3", "DP-4", "DP-5"});
+    int                        applied = 0;
+    while (loader.command(request, {}) == "pending") {
+        waitReady(loader);
+        const auto error = loader.dispatchReady([&](const auto& output, const auto& image) -> SWallpaperApplyResult {
+            require(output == "DP-1", "refresh touched an output without a time selection");
+            expectFrame(image, 0);
+            ++applied;
+            return {};
+        });
+        require(!error, "scheduled refresh reported a failure");
+    }
+    require(applied == 1 && loader.command(request, {}) == "refreshed", "the time output did not refresh");
+    std::ifstream input{files.settings()};
+    require(std::string{std::istreambuf_iterator<char>{input}, {}} == config, "scheduled refresh changed saved settings");
+}
+
+static void refreshOutputs(const SFiles& files) {
+    using namespace std::chrono_literals;
+    const auto entry  = [&](std::string_view name) { return R"({"path":")" + (files.directory / name).string() + R"(","progress":"time"})"; };
+    const auto config = R"({"DP-1":)" + files.entry(R"(,"progress":"time")") + R"(,"DP-2":)" + entry("h24-later.heic") + R"(,"DP-3":)" + entry("h24-invalid.heic") + R"(,"DP-4":)" +
+        files.entry(R"(,"progress":"time")") + '}';
+    files.write(config);
+    std::atomic<int>           samples = 0;
+    std::atomic<int>           reads   = 0;
+    Hyprheic::CWallpaperLoader loader{[&] {
+                                          ++reads;
+                                          return files.settings();
+                                      },
+                                      {},
+                                      [&] { return samples++ == 0 ? 7h : 9h; }};
+    const auto                 request = queue(loader, "hyprheic refresh", {"DP-1", "DP-2", "DP-3"});
+    std::set<std::string>      applied;
+    bool                       failed = false;
+    while (loader.command(request, {}) == "pending") {
+        waitReady(loader);
+        const auto error = loader.dispatchReady([&](const auto& output, const auto& image) -> SWallpaperApplyResult {
+            require((output == "DP-1" || output == "DP-2") && applied.insert(output).second, "unexpected refresh output");
+            expectFrame(image, output == "DP-1" ? 0 : 1);
+            return {};
+        });
+        if (error) {
+            require(!failed && error->output == "DP-3" && error->kind == eWallpaperDiagnostic::LOAD, "wrong refresh diagnostic");
+            failed = true;
+        }
+    }
+    require(applied.size() == 2 && failed && loader.command(request, {}).starts_with("failed "), "one invalid schedule blocked other outputs or was hidden");
+    require(samples == 1 && reads == 1, "outputs in one refresh did not share a settings and clock snapshot");
+}
+
+static void refreshPriority(const SFiles& files) {
+    using namespace std::chrono_literals;
+    files.write(R"({"DP-1":)" + files.entry(R"(,"progress":"time")") + '}');
+    Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }, {}, [] { return 7h; }};
+    const auto                 manual = queue(loader, "hyprheic reload DP-1");
+    waitReady(loader);
+    const auto skipped = queue(loader, "hyprheic refresh", {"DP-1"});
+    require(loader.command(skipped, {}) == "refreshed" && loader.command(manual, {}) == "pending", "refresh superseded a manual load");
+    const auto apply = [](const auto&, const auto& image) -> SWallpaperApplyResult {
+        expectFrame(image, 0);
+        return {};
+    };
+    require(!loader.dispatchReady(apply) && loader.command(manual, {}).starts_with("applied\n"), "manual load did not retain priority");
+
+    const auto stale = queue(loader, "hyprheic refresh", {"DP-1"});
+    waitReady(loader);
+    loader.removeOutput("DP-1");
+    loader.restore({"DP-1"});
+    require(!loader.dispatchReady([](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("detached refresh applied"); }),
+            "a detached refresh reported an error");
+    require(loader.command(stale, {}) == "refreshed", "detached refresh did not settle");
+    waitReady(loader);
+    require(!loader.dispatchReady(apply), "the reconnected output could not restore");
+}
+
+static void rejectOverlappingRefresh(const SFiles& files) {
+    using namespace std::chrono_literals;
+    const auto  entry = files.entry(R"(,"progress":"time","fade":5000)");
+    std::string config{R"({"DP-1":)"};
+    config.append(entry).append(R"(,"DP-2":)").append(entry).push_back('}');
+    files.write(config);
+    Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }, {}, [] { return 7h; }};
+    const auto                 request = queue(loader, "hyprheic refresh");
+    waitReady(loader);
+    require(loader.command("hyprheic refresh", {"DP-1", "DP-2"}) == "busy", "overlapping refresh was not rejected");
+
+    for (int i = 0; i < 2; ++i) {
+        waitReady(loader);
+        require(!loader.dispatchReady([](const auto& output, const auto& image) -> SWallpaperApplyResult {
+            expectFrame(image, 0);
+            return {.error = {}, .deferred = output == "DP-1"};
+        }),
+                "failed to dispatch a scheduled result");
+    }
+    require(loader.command(request, {}) == "pending" && loader.command("hyprheic refresh", {"DP-2"}) == "busy", "refresh was no longer outstanding while a result was deferred");
+
+    const auto adopted = loader.resume("DP-1", [](const auto&, const auto& image) -> SWallpaperApplyResult {
+        expectFrame(image, 0);
+        return {};
+    });
+    require(!adopted && loader.command(request, {}) == "refreshed", "refresh did not complete after the deferred output was adopted");
+    const auto next = queue(loader, "hyprheic refresh", {"DP-1"});
+    waitReady(loader);
+    const auto error = loader.dispatchReady([](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("unchanged still applied"); });
+    require(!error && loader.command(next, {}) == "refreshed", "next refresh did not complete");
+}
+
 static void timeZoneChange(const SFiles& files) {
     const auto now = std::time(nullptr);
     std::tm    utc{};
@@ -648,6 +762,51 @@ static void timeZoneChange(const SFiles& files) {
     load(false, 255);
 }
 
+static void unchangedRefresh(const SFiles& files) {
+    using namespace std::chrono_literals;
+    const auto config = R"({"DP-1":)" + files.entry(R"(,"progress":"time","fade":5000)") + '}';
+    files.write(config);
+    std::atomic<std::chrono::seconds> clock{7h};
+    Hyprheic::CWallpaperLoader        loader{[&] { return files.settings(); }, {}, [&] { return clock.load(); }};
+    const auto                        check = [&](std::string_view command, std::optional<std::size_t> expected) {
+        const auto request = queue(loader, command, {"DP-1"});
+        bool       applied = false;
+        while (loader.command(request, {}) == "pending") {
+            waitReady(loader);
+            const auto diagnostic = loader.dispatchReady([&](const auto&, const auto& image) -> SWallpaperApplyResult {
+                require(expected.has_value(), "unchanged scheduled still reached the apply callback");
+                expectFrame(image, *expected);
+                applied = true;
+                return {};
+            });
+            require(!diagnostic, "a refresh unexpectedly failed");
+        }
+        require(applied == expected.has_value(), "replacement was not applied");
+        const auto reply = loader.command(request, {});
+        require(reply == "refreshed" || reply.starts_with("applied\n"), "wallpaper request did not complete");
+    };
+    check("hyprheic refresh", 0);
+    check("hyprheic refresh", {});
+    clock.store(22h);
+    check("hyprheic refresh", 1);
+    check("hyprheic refresh", {});
+    check("hyprheic reload DP-1", 1);
+    const auto alias = files.directory / "alias.heic";
+    std::filesystem::create_symlink(files.wallpaper(), alias);
+    const auto aliasConfig = R"({"DP-1":{"path":")" + alias.string() + R"(","scale":"letterbox","progress":"time","fade":5000}})";
+    files.write(aliasConfig);
+    check("hyprheic refresh", {});
+    auto zoom = aliasConfig;
+    zoom.replace(zoom.find("letterbox"), std::string_view{"letterbox"}.size(), "zoom");
+    files.write(zoom);
+    check("hyprheic refresh", 1);
+    auto replacement = files.directory / "replacement.heic";
+    std::filesystem::copy_file(files.directory / "h24-later.heic", replacement);
+    std::filesystem::rename(replacement, files.wallpaper());
+    check("hyprheic refresh", 1);
+    check("hyprheic refresh", {});
+}
+
 static void rejectFifo(const SFiles& files) {
     std::filesystem::remove(files.wallpaper());
     require(mkfifo(files.wallpaper().c_str(), 0600) == 0, "could not set up FIFO");
@@ -677,6 +836,14 @@ int main(int argc, char** argv) try {
         for (const auto* name : {"plain.heic", "h24-invalid.heic", "h24-reordered.heic"})
             std::filesystem::copy_file(std::filesystem::path{argv[2]}.parent_path() / name, files.directory / name);
         timeFrames(files);
+    } else if (mode == "refresh") {
+        scheduledRefresh(files);
+        for (const auto* name : {"h24-later.heic", "h24-invalid.heic"})
+            std::filesystem::copy_file(std::filesystem::path{argv[2]}.parent_path() / name, files.directory / name);
+        refreshOutputs(files);
+        refreshPriority(files);
+        rejectOverlappingRefresh(files);
+        unchangedRefresh(files);
     } else if (mode == "timezone")
         timeZoneChange(files);
     else if (mode == "sequential")

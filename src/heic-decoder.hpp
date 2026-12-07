@@ -52,6 +52,7 @@ namespace Hyprheic {
         std::vector<std::uint8_t> rgba;
         std::size_t               publicFrame = 0;
         std::size_t               imageCount  = 0;
+        std::uint32_t             selectedId  = 0;
     };
 
     class CDecodedImage {
@@ -74,12 +75,15 @@ namespace Hyprheic {
         friend std::expected<CDecodedImage, std::string> decodeHeicFrame(const std::filesystem::path& path, std::size_t frame);
         friend std::expected<SPackedRgba, std::string>   decodeHeicWallpaper(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels);
         friend std::expected<SPackedRgba, std::string>   decodeHeicWallpaperAtTime(const std::filesystem::path& path, std::chrono::seconds localTime);
+        friend std::expected<std::optional<SPackedRgba>, std::string> refreshHeicWallpaperAtTime(const std::filesystem::path& path, std::chrono::seconds localTime,
+                                                                                                 std::uint32_t adoptedItem);
         friend std::expected<SPackedRgba, std::string>   decodeHeicWallpaperForAppearance(const std::filesystem::path& path, bool dark);
-        static std::expected<CDecodedImage, std::string> decodeFrame(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels,
-                                                                     bool inspectSchedule = false, std::optional<std::chrono::seconds> localTime = {},
-                                                                     std::optional<bool> dark = {});
-        static std::expected<SPackedRgba, std::string>   decodeWallpaper(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels,
-                                                                         std::optional<std::chrono::seconds> localTime, std::optional<bool> dark = {});
+        static std::expected<CDecodedImage, std::string>              decodeFrame(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels,
+                                                                                  bool inspectSchedule = false, std::optional<std::chrono::seconds> localTime = {},
+                                                                                  std::optional<bool> dark = {}, std::optional<std::uint32_t> adoptedItem = {});
+        static std::expected<SPackedRgba, std::string> decodeWallpaper(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels,
+                                                                       std::optional<std::chrono::seconds> localTime, std::optional<bool> dark = {},
+                                                                       std::optional<std::uint32_t> adoptedItem = {});
 
         struct SImageDeleter {
             bool ownsLibraryReference = false;
@@ -105,5 +109,8 @@ namespace Hyprheic {
     [[nodiscard]] std::expected<SPackedRgba, std::string> decodeHeicWallpaper(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame,
                                                                               std::uint64_t maxPixels = WALLPAPER_MAX_PIXELS);
     [[nodiscard]] std::expected<SPackedRgba, std::string> decodeHeicWallpaperAtTime(const std::filesystem::path& path, std::chrono::seconds localTime);
+    // No packed image is returned if this timetable still matches the adopted item in the same source.
+    [[nodiscard]] std::expected<std::optional<SPackedRgba>, std::string> refreshHeicWallpaperAtTime(const std::filesystem::path& path, std::chrono::seconds localTime,
+                                                                                                    std::uint32_t adoptedItem);
     [[nodiscard]] std::expected<SPackedRgba, std::string> decodeHeicWallpaperForAppearance(const std::filesystem::path& path, bool dark);
 }

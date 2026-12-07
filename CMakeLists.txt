@@ -6,6 +6,29 @@ include(GNUInstallDirs)
 find_package(PkgConfig REQUIRED)
 option(HYPRHEIC_BUILD_INSPECTOR "Build and install the standalone HEIC inspector" OFF)
 option(HYPRHEIC_BUILD_SELECTOR "Build and install the wallpaper selector and inspector" OFF)
+option(HYPRHEIC_INSTALL_SCHEDULER "Install the opt-in systemd user scheduler" OFF)
+
+if(BUILD_TESTING OR HYPRHEIC_INSTALL_SCHEDULER)
+  find_program(HYPRHEIC_BASH bash REQUIRED)
+  find_program(HYPRHEIC_TIMEOUT timeout REQUIRED)
+  find_program(HYPRHEIC_SLEEP sleep REQUIRED)
+  function(configure_refresh destination hyprctl deadline ipc_timeout)
+    set(refresh_hyprctl "${hyprctl}")
+    set(refresh_deadline "${deadline}")
+    set(refresh_ipc_timeout "${ipc_timeout}")
+    configure_file(src/hyprheic-refresh.sh.in "${destination}" @ONLY
+      FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+  endfunction()
+endif()
+
+if(HYPRHEIC_INSTALL_SCHEDULER)
+  find_program(HYPRHEIC_HYPRCTL hyprctl REQUIRED)
+  set(HYPRHEIC_SYSTEMD_USER_DIR "${CMAKE_INSTALL_LIBDIR}/systemd/user" CACHE STRING "Install directory for systemd user units")
+  configure_refresh(hyprheic-refresh "${HYPRHEIC_HYPRCTL}" 25 2s)
+  configure_file(src/systemd/hyprheic-refresh.service.in hyprheic-refresh.service @ONLY)
+  install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/hyprheic-refresh" DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}")
+  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/hyprheic-refresh.service" src/systemd/hyprheic-refresh.timer DESTINATION "${HYPRHEIC_SYSTEMD_USER_DIR}")
+endif()
 
 pkg_check_modules(HYPRLAND IMPORTED_TARGET hyprland>=0.57.2)
 pkg_check_modules(LIBHEIF IMPORTED_TARGET libheif)
@@ -83,6 +106,15 @@ if(HYPRHEIC_BUILD_SELECTOR)
 endif()
 
 if(BUILD_TESTING)
+  set(refresh_stub "${CMAKE_CURRENT_BINARY_DIR}/scheduled-hyprctl-stub")
+  configure_file(tests/scheduled-hyprctl-stub.sh "${refresh_stub}" @ONLY
+    FILE_PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
+  configure_refresh(test-hyprheic-refresh "${refresh_stub}" 2 0.5s)
+  configure_refresh(test-hyprheic-refresh-deadline "${refresh_stub}" 1 2s)
+  add_test(NAME wallpaper-scheduled-service COMMAND "${HYPRHEIC_BASH}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/check-scheduled-service.sh" "${CMAKE_CURRENT_BINARY_DIR}/test-hyprheic-refresh"
+    "${CMAKE_CURRENT_BINARY_DIR}/test-hyprheic-refresh-deadline")
+  set_tests_properties(wallpaper-scheduled-service PROPERTIES TIMEOUT 15)
   add_test(NAME plugin-exports COMMAND "${CMAKE_COMMAND}"
     "-DNM=${CMAKE_NM}"
     "-DPLUGIN=$<TARGET_FILE:hyprheic>"
@@ -157,9 +189,10 @@ if(BUILD_TESTING)
     set_tests_properties(plugin-wallpaper-${mode} PROPERTIES TIMEOUT 15)
   endforeach()
   add_test(NAME plugin-wallpaper-time COMMAND plugin-wallpaper-load-test time "${fixtures}/h24-nonfirst.heic")
+  add_test(NAME plugin-wallpaper-refresh COMMAND plugin-wallpaper-load-test refresh "${fixtures}/h24-nonfirst.heic")
   add_test(NAME plugin-wallpaper-appearance COMMAND plugin-wallpaper-load-test appearance "${fixtures}/appearance-apr.heic")
   add_test(NAME plugin-wallpaper-timezone COMMAND plugin-wallpaper-load-test timezone "${fixtures}/h24-nonfirst.heic")
-  set_tests_properties(plugin-wallpaper-appearance plugin-wallpaper-time plugin-wallpaper-timezone PROPERTIES TIMEOUT 15)
+  set_tests_properties(plugin-wallpaper-appearance plugin-wallpaper-time plugin-wallpaper-timezone plugin-wallpaper-refresh PROPERTIES TIMEOUT 15)
   add_test(NAME heic-primary COMMAND heic-decoder-test primary "${fixtures}/primary.heic")
   add_test(NAME heic-nclx COMMAND heic-decoder-test nclx "${fixtures}/plain.heic")
   add_test(NAME heic-no-profile COMMAND heic-decoder-test no-profile "${fixtures}/no-profile.heic")

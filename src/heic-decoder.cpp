@@ -337,7 +337,8 @@ namespace Hyprheic {
     }
 
     std::expected<CDecodedImage, std::string> CDecodedImage::decodeFrame(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels,
-                                                                         bool inspectSchedule, std::optional<std::chrono::seconds> localTime, std::optional<bool> dark) try {
+                                                                         bool inspectSchedule, std::optional<std::chrono::seconds> localTime, std::optional<bool> dark,
+                                                                         std::optional<std::uint32_t> adoptedItem) try {
         if (path.empty() || path.native().contains('\0'))
             return std::unexpected("Read HEIC: invalid path");
         if (const auto error = heif_init(nullptr); error.code != heif_error_Ok)
@@ -392,6 +393,8 @@ namespace Hyprheic {
             const auto& entries = **schedule;
             const auto  next    = std::ranges::upper_bound(entries, *localTime, {}, &SH24Entry::time);
             selectedId          = next == entries.begin() ? entries.back().itemId : std::prev(next)->itemId;
+            if (adoptedItem == selectedId)
+                return CDecodedImage{};
         } else if (frame != 0) {
             if (std::cmp_greater_equal(frame, imageCount))
                 return std::unexpected("Find " + imageName + ": out of range (" + std::to_string(imageCount) + " top-level images)");
@@ -503,17 +506,30 @@ namespace Hyprheic {
         return CDecodedImage::decodeWallpaper(path, {}, WALLPAPER_MAX_PIXELS, localTime);
     }
 
+    std::expected<std::optional<SPackedRgba>, std::string> refreshHeicWallpaperAtTime(const std::filesystem::path& path, std::chrono::seconds localTime,
+                                                                                      std::uint32_t adoptedItem) {
+        auto image = CDecodedImage::decodeWallpaper(path, {}, WALLPAPER_MAX_PIXELS, localTime, {}, adoptedItem);
+        if (!image)
+            return std::unexpected(std::move(image.error()));
+        if (image->rgba.empty())
+            return std::nullopt;
+        return std::move(*image);
+    }
+
     std::expected<SPackedRgba, std::string> decodeHeicWallpaperForAppearance(const std::filesystem::path& path, bool dark) {
         return CDecodedImage::decodeWallpaper(path, {}, WALLPAPER_MAX_PIXELS, {}, dark);
     }
 
     std::expected<SPackedRgba, std::string> CDecodedImage::decodeWallpaper(const std::filesystem::path& path, const TSelectHeicFrame& selectFrame, std::uint64_t maxPixels,
-                                                                           std::optional<std::chrono::seconds> localTime, std::optional<bool> dark) try {
+                                                                           std::optional<std::chrono::seconds> localTime, std::optional<bool> dark,
+                                                                           std::optional<std::uint32_t> adoptedItem) try {
         if (maxPixels == 0)
             return std::unexpected("Decode HEIC wallpaper: pixel budget must be positive");
-        auto image = decodeFrame(path, selectFrame, std::min(maxPixels, WALLPAPER_MAX_PIXELS), false, localTime, dark);
+        auto image = decodeFrame(path, selectFrame, std::min(maxPixels, WALLPAPER_MAX_PIXELS), false, localTime, dark, adoptedItem);
         if (!image)
             return std::unexpected(std::move(image.error()));
+        if (adoptedItem && !image->m_image)
+            return SPackedRgba{};
 
         const auto width = image->width(), height = image->height();
         if (width == 0 || height == 0 || width > std::numeric_limits<std::uint32_t>::max() / 4 || height > std::numeric_limits<std::uint32_t>::max() ||
@@ -527,6 +543,7 @@ namespace Hyprheic {
             .rgba        = {},
             .publicFrame = image->info().publicFrame,
             .imageCount  = static_cast<std::size_t>(image->info().imageCount),
+            .selectedId  = image->info().selectedId,
         };
         result.rgba.reserve(result.stride * height);
         for (std::size_t y = 0; y < height; ++y) {
