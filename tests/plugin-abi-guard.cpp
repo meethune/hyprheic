@@ -84,6 +84,130 @@ UP<State::CMonitorStateTracker>& State::monitorState() {
 }
 
 // Resolve the real module's renderer imports eagerly, but never pretend to render in the ABI test.
+// Define the SDK's out-of-line virtuals so the compiler emits genuine RTTI for UBSan.
+State::CMonitorQuery State::IMonitorStateTracker::query() const {
+    std::abort();
+}
+bool State::IMonitorStateTracker::contains(PHLMONITOR) const {
+    std::abort();
+}
+const std::vector<PHLMONITOR>& State::CMonitorStateTracker::allMonitors() const {
+    std::abort();
+}
+const std::vector<PHLMONITOR>& State::CMonitorStateTracker::monitors() const {
+    std::abort();
+}
+bool Render::ITexture::ok() {
+    std::abort();
+}
+bool Render::ITexture::isDMA() {
+    std::abort();
+}
+Render::IHyprRenderer::~IHyprRenderer() {
+    std::abort();
+}
+void Render::IHyprRenderer::abortRender() {
+    std::abort();
+}
+SP<Render::IRenderbuffer> Render::IHyprRenderer::getOrCreateRenderbuffer(SP<Aquamarine::IBuffer>, uint32_t) {
+    std::abort();
+}
+void Render::IHyprRenderer::bindFB(CRenderContext&, SP<IFramebuffer>) {
+    std::abort();
+}
+SP<Render::ITexture> Render::IHyprRenderer::createTexture(SP<Aquamarine::IBuffer>, bool) {
+    std::abort();
+}
+SP<Render::ITexture> Render::IHyprRenderer::renderText(const std::string&, CHyprColor, int, bool, const std::string&, int, int) {
+    std::abort();
+}
+// The SDK requires an rvalue reference even though this stub never renders.
+// NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved)
+SP<Render::ITexture> Render::IHyprRenderer::renderText(Hyprgraphics::CTextResource::STextResourceData&&) {
+    std::abort();
+}
+bool Render::IHyprRenderer::shouldUseNewBlurOptimizations(CRenderContext&, PHLLS, PHLWINDOW) {
+    std::abort();
+}
+SP<Render::ITexture> Render::IHyprRenderer::getBlurTexture(PHLMONITORREF) {
+    std::abort();
+}
+Monitor::CMonitor::~CMonitor() {
+    std::abort();
+}
+MONITORID Monitor::CMonitor::id() const {
+    std::abort();
+}
+std::string_view Monitor::CMonitor::name() const {
+    std::abort();
+}
+std::string_view Monitor::CMonitor::description() const {
+    std::abort();
+}
+std::string_view Monitor::CMonitor::shortDescription() const {
+    std::abort();
+}
+bool Monitor::CMonitor::matchesStaticSelector(std::string_view) const {
+    std::abort();
+}
+Vector2D Monitor::CMonitor::position() const {
+    std::abort();
+}
+Vector2D Monitor::CMonitor::size() const {
+    std::abort();
+}
+Vector2D Monitor::CMonitor::pixelSize() const {
+    std::abort();
+}
+Vector2D Monitor::CMonitor::transformedSize() const {
+    std::abort();
+}
+float Monitor::CMonitor::scale() const {
+    std::abort();
+}
+Hyprutils::Math::eTransform Monitor::CMonitor::transform() const {
+    std::abort();
+}
+CBox Monitor::CMonitor::logicalBox() const {
+    std::abort();
+}
+CBox Monitor::CMonitor::logicalBoxMinusReserved() const {
+    std::abort();
+}
+Vector2D Monitor::CMonitor::middle() const {
+    std::abort();
+}
+void Monitor::CMonitor::moveTo(const Vector2D&) {
+    std::abort();
+}
+bool Monitor::CMonitor::enabled() const {
+    std::abort();
+}
+bool Monitor::CMonitor::hasOutput() const {
+    std::abort();
+}
+SP<Aquamarine::IOutput> Monitor::CMonitor::output() const {
+    std::abort();
+}
+std::optional<Vector2D> Monitor::CMonitor::explicitPosition() const {
+    std::abort();
+}
+Config::eAutoDirs Monitor::CMonitor::autoDirection() const {
+    std::abort();
+}
+Vector2D Monitor::CMonitor::xwaylandPosition() const {
+    std::abort();
+}
+float Monitor::CMonitor::xwaylandScale() const {
+    std::abort();
+}
+void Monitor::CMonitor::setXWaylandPosition(const Vector2D&) {
+    std::abort();
+}
+void Monitor::CMonitor::setXWaylandScale(float) {
+    std::abort();
+}
+
 void Log::CLogger::log(Hyprutils::CLI::eLogLevel, const std::string_view&) {
     std::abort();
 }

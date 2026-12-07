@@ -152,6 +152,13 @@ if(BUILD_TESTING)
     "LINKER:--export-dynamic-symbol=_ZTV16CRectPassElement"
     "LINKER:--export-dynamic-symbol=_ZTI15CTexPassElement"
     "LINKER:--export-dynamic-symbol=_ZTI16CRectPassElement"
+    # Unoptimized and UBSan builds also reference base vtables and SDK RTTI.
+    "LINKER:--export-dynamic-symbol=_ZTV12IPassElement"
+    "LINKER:--export-dynamic-symbol=_ZTI12IPassElement"
+    "LINKER:--export-dynamic-symbol=_ZTIN5State20CMonitorStateTrackerE"
+    "LINKER:--export-dynamic-symbol=_ZTIN6Render13IHyprRendererE"
+    "LINKER:--export-dynamic-symbol=_ZTIN6Render8ITextureE"
+    "LINKER:--export-dynamic-symbol=_ZTIN7Monitor8CMonitorE"
     "LINKER:--export-dynamic-symbol=_ZN15CTexPassElement13needsLiveBlur*"
     "LINKER:--export-dynamic-symbol=_ZN15CTexPassElement19needsPrecomputeBlur*"
     "LINKER:--export-dynamic-symbol=_ZN15CTexPassElement7discard*"
