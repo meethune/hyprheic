@@ -700,6 +700,52 @@ static void refreshPriority(const SFiles& files) {
     require(!loader.dispatchReady(apply), "the reconnected output could not restore");
 }
 
+static void reloadOvertakesRefresh(const SFiles& files, bool defer) {
+    using namespace std::chrono_literals;
+    const auto  entry = files.entry(R"(,"progress":"time","fade":5000)");
+    std::string config{R"({"DP-1":)"};
+    config.append(entry).append(R"(,"DP-2":)").append(entry).push_back('}');
+    files.write(config);
+    Hyprheic::CWallpaperLoader loader{[&] { return files.settings(); }, {}, [] { return 7h; }};
+    const auto                 refresh = queue(loader, "hyprheic refresh");
+    waitReady(loader);
+
+    if (defer) {
+        bool called = false;
+        require(!loader.dispatchReady([&](const auto& output, const auto& image) -> SWallpaperApplyResult {
+            require(output == "DP-1", "expected to defer the first refresh output");
+            expectFrame(image, 0);
+            called = true;
+            return {.error = {}, .deferred = true};
+        }) && called,
+                "refresh did not reach the deferred state");
+    }
+
+    const auto reload = queue(loader, "hyprheic reload DP-1");
+    const auto stale  = [](const auto&, const auto&) -> SWallpaperApplyResult { throw std::runtime_error("superseded refresh result reached apply"); };
+    if (defer)
+        require(!loader.resume("DP-1", stale), "discarding a deferred refresh reported a failure");
+    else
+        require(!loader.dispatchReady(stale), "discarding a ready refresh reported a failure");
+    require(loader.command(refresh, {}) == "pending" && loader.command("hyprheic refresh", {"DP-2"}) == "busy", "the superseded refresh settled before its other output");
+
+    const auto dispatch = [&](std::string_view target) {
+        waitReady(loader);
+        bool called = false;
+        require(!loader.dispatchReady([&](const auto& output, const auto& image) -> SWallpaperApplyResult {
+            require(output == target, "publication reached the wrong output");
+            expectFrame(image, 0);
+            called = true;
+            return {};
+        }) && called,
+                "expected wallpaper did not reach apply");
+    };
+    dispatch("DP-2");
+    require(loader.command(refresh, {}) == "superseded" && loader.command(reload, {}) == "pending", "the sibling refresh or manual reload settled out of order");
+    dispatch("DP-1");
+    require(loader.command(reload, {}) == "applied\nDP-1\n" + files.wallpaper().string(), "explicit reload did not apply after superseding refresh");
+}
+
 static void rejectOverlappingRefresh(const SFiles& files) {
     using namespace std::chrono_literals;
     const auto  entry = files.entry(R"(,"progress":"time","fade":5000)");
@@ -848,6 +894,9 @@ int main(int argc, char** argv) try {
         refreshPriority(files);
         rejectOverlappingRefresh(files);
         unchangedRefresh(files);
+    } else if (mode == "refresh-supersession") {
+        reloadOvertakesRefresh(files, false);
+        reloadOvertakesRefresh(files, true);
     } else if (mode == "timezone")
         timeZoneChange(files);
     else if (mode == "sequential")

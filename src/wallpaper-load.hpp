@@ -11,6 +11,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <variant>
 #include <vector>
 #include <hyprutils/os/FileDescriptor.hpp>
 
@@ -75,8 +76,12 @@ namespace Hyprheic {
         std::optional<SWallpaperDiagnostic> resume(const std::string& output, const TApply& apply);
 
       private:
-        using TId     = std::uint64_t;
-        using TLoaded = std::expected<std::optional<SDecodedWallpaper>, SWallpaperDiagnostic>;
+        using TId = std::uint64_t;
+
+        struct SKeepWallpaper {};
+        struct SRemoveWallpaper {};
+        using TWallpaperUpdate = std::variant<SKeepWallpaper, SRemoveWallpaper, SDecodedWallpaper>;
+        using TLoaded          = std::expected<TWallpaperUpdate, SWallpaperDiagnostic>;
 
         enum class eLoadMode : std::uint8_t {
             SINGLE,

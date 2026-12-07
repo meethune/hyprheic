@@ -323,14 +323,19 @@ std::optional<SWallpaperDiagnostic> CWallpaperLoader::publish(SResult& result, c
         complete(id, output, diagnostic.detail);
         return diagnostic;
     }
-    auto& image = *result.loaded;
-    if (result.job.mode == eLoadMode::REFRESH && !image) {
+    auto& update = *result.loaded;
+    if (std::holds_alternative<SKeepWallpaper>(update)) {
         complete(id, output, {});
         return {};
     }
+    // Keep the existing callback contract: an empty image requests removal.
+    std::optional<SDecodedWallpaper> image;
+    if (auto* replacement = std::get_if<SDecodedWallpaper>(&update))
+        image.emplace(std::move(*replacement));
     auto [error, disconnected, deferred] = apply(output, image);
     if (deferred && image && error.empty()) {
         auto key = output;
+        update.emplace<SDecodedWallpaper>(std::move(*image));
         m_deferred.insert_or_assign(std::move(key), std::move(result));
         return {};
     }
@@ -390,7 +395,7 @@ void CWallpaperLoader::run(std::stop_token stop) {
             continue;
         }
 
-        TLoaded loaded;
+        TLoaded loaded{SKeepWallpaper{}};
         try {
             if (lastId != job.id) {
                 lastId = job.id;
@@ -419,13 +424,15 @@ void CWallpaperLoader::run(std::stop_token stop) {
                     };
                     const auto& setting = entry->second;
                     const auto  adopted = job.adopted && job.adopted->scale == setting.scale ? std::optional{job.adopted->identity} : std::nullopt;
-                    if (auto image = decodeWallpaper(setting, m_randomFrame, clock, m_darkPreference, adopted); image)
-                        loaded = std::move(*image);
-                    else
+                    if (auto image = decodeWallpaper(setting, m_randomFrame, clock, m_darkPreference, adopted); !image)
                         loaded = std::unexpected(SWallpaperDiagnostic{eWallpaperDiagnostic::LOAD, job.id, job.output, job.output + ": " + image.error()});
+                    else if (*image)
+                        loaded = std::move(**image);
                 }
             } else if (job.mode == eLoadMode::SINGLE)
                 loaded = std::unexpected(SWallpaperDiagnostic{eWallpaperDiagnostic::UNCONFIGURED, job.id, job.output, "no saved wallpaper for " + job.output});
+            else if (job.mode == eLoadMode::RESTORE)
+                loaded = SRemoveWallpaper{};
         } catch (const std::exception& e) { loaded = std::unexpected(SWallpaperDiagnostic{eWallpaperDiagnostic::LOAD, job.id, job.output, e.what()}); }
 
         if (stop.stop_requested())
