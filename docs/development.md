@@ -1,6 +1,6 @@
 # Develop hyprheic
 
-Follow the [project development conventions](../AGENTS.md) and build against the [exact target Hyprland SDK](install.md#compatibility). See [native build dependencies](install.md#build-dependencies) or use the locked Nix development shell. Run commands from the repository root.
+Run these commands from the repository root. Use the [native build dependencies](install.md#build-dependencies) or the Nix shell below. See [AGENTS.md](../AGENTS.md) for code conventions.
 
 ## Build and test
 
@@ -10,7 +10,9 @@ cmake --build build
 ctest --test-dir build --output-on-failure --no-tests=error
 ```
 
-Set `-DHYPRHEIC_BUILD_SELECTOR=ON` when testing the picker. CTest covers the plugin exports, ABI guard, decoder, wallpaper loading, geometry, scheduler, and the selector when enabled. It runs without starting Hyprland. Tests use [generated fixtures](../tests/fixtures/README.md); document any new fixtures there. Do not install or enable the user timer during build or test.
+Add `-DHYPRHEIC_BUILD_SELECTOR=ON` to the configure command to include the picker and its tests. CTest checks the plugin exports, ABI guard, decoder, wallpaper loading, geometry, and scheduler without starting Hyprland. Leave the user timer uninstalled and disabled during builds and tests.
+
+Use generated or redistributable HEIC fixtures. If you add one, document how it was made in [the fixture README](../tests/fixtures/README.md).
 
 For local Nix development, enter the shell based on the locked Hyprland toolchain:
 
@@ -18,13 +20,13 @@ For local Nix development, enter the shell based on the locked Hyprland toolchai
 nix develop --no-update-lock-file 'path:.'
 ```
 
-On a builder restricted to prebuilt dependencies, dry-run the [package build](install.md#nix) first and stop if the plan compiles anything other than hyprheic. This includes the Hyprland SDK and any libplist override. Keep build-only validation separate from deployment.
+If your builder requires prebuilt dependencies, add `--dry-run` to the [Nix build command](install.md#nix). Proceed only if the plan builds hyprheic and uses prebuilt dependencies, including the Hyprland SDK and the libplist override.
 
 The [CI workflow](../.github/workflows/ci.yml) builds both Nix outputs, runs CTest, checks the `hyprpm.toml` build, and runs static analysis. See the [release checklist](releasing.md) for tagging and drafting a release.
 
 ## Live smoke test
 
-Run from a matching test Hyprland session. Use `build/libhyprheic.so` for the native build or the package's `lib/libhyprheic.so` for a Nix build. Check the starting plugin list; use a session where hyprheic is not already loaded.
+Use a test Hyprland session that matches the SDK and doesn't already have hyprheic loaded. The example uses the native build; for Nix, substitute the path to the package's `lib/libhyprheic.so`.
 
 ```sh
 hyprctl plugin list
@@ -34,11 +36,15 @@ hyprctl plugin unload "$PWD/build/libhyprheic.so"
 hyprctl plugin list
 ```
 
-Confirm hyprheic appears after load, the original plugin list is restored after unload, and the compositor remains responsive. An earlier scaffold smoke test on a matching Hyprland build verified this sequence; that result does not cover rendering.
+Check that hyprheic appears after load and disappears after unload, leaving the starting plugin list intact. Make sure Hyprland still responds. To check what appears on screen, use the test below.
 
-For a separate rendering check with the plugin loaded, point a test output at `tests/fixtures/primary.heic` using an absolute path, set `"progress": "sequential"` and `"frame": 0`, then [reload that output](usage.md#restore-or-reload-wallpapers) three times, waiting for `applied` each time. The image should be white, black, then white, with saved `frame` values `1`, `0`, then `1`.
+### Check sequential rendering
 
-The default `BUILD_TESTING=ON` build also produces a local inspector. For example:
+Load the plugin. Set a test output's wallpaper to the absolute path of `tests/fixtures/primary.heic`, with `"progress": "sequential"` and `"frame": 0`. [Reload that output](usage.md#restore-or-reload-wallpapers) three times, waiting for `applied` and checking the screen after each reload. Expect white, black, then white, with saved `frame` values `1`, `0`, then `1`.
+
+### Run the build-tree inspector
+
+The default `BUILD_TESTING=ON` build includes `heic-inspect`:
 
 ```sh
 ./build/heic-inspect tests/fixtures/primary.heic
@@ -46,7 +52,7 @@ The default `BUILD_TESTING=ON` build also produces a local inspector. For exampl
 
 ## Formatting
 
-The vendored Hyprland v0.57.2 `.clang-format` uses `PackArguments`, which requires clang-format 23 or newer. The formatter pinned by Hyprland v0.57.2 cannot read that option.
+Use clang-format 23 or newer. Older versions don't understand `PackArguments` in the vendored Hyprland `.clang-format`.
 
 ```sh
 clang-format-23 --dry-run --Werror src/main.cpp
@@ -54,7 +60,7 @@ clang-format-23 --dry-run --Werror src/main.cpp
 
 ## Static analysis
 
-`.clang-tidy` follows [Hyprland's check and severity policy](https://github.com/hyprwm/Hyprland/blob/87a4d945eefd0f74bb06a9d3a1fc05aa4cee8ee3/.clang-tidy), with header diagnostics scoped to this project and the existing Clang Static Analyzer checks kept as errors. Run the full workflow using matching LLVM 23 tools and a separate Clang compilation database:
+Run the full clang-tidy check for C++ changes and fix advisory warnings as well as errors. The native check uses LLVM 23 and needs GTK 4 development files because it includes the picker:
 
 ```sh
 CLANG_CXX=clang++-23 CLANG_TIDY=clang-tidy-23 RUN_CLANG_TIDY=run-clang-tidy-23 \
@@ -67,6 +73,6 @@ To reproduce the CI analysis with the pinned Nix shell:
 nix develop --no-update-lock-file 'path:.#ci' --command bash scripts/check-clang-tidy.sh build-clang
 ```
 
-The script configures the Clang database with `BUILD_TESTING=ON` and `HYPRHEIC_BUILD_SELECTOR=ON`, runs `clang-tidy --verify-config`, then analyzes every translation unit. GTK 4 development files are required for the full run. If you lack them and need a partial check, configure a separate Clang build with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DHYPRHEIC_BUILD_SELECTOR=OFF`; it omits the selector and its tests. To check a single file against the full database, use `clang-tidy-23 -p build-clang src/main.cpp` on a native installation of LLVM 23.
+To check one file after configuring the database, run `clang-tidy-23 -p build-clang src/main.cpp`. If you don't have GTK 4 development files, configure a separate Clang build with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DHYPRHEIC_BUILD_SELECTOR=OFF` for a partial check that omits the picker and its tests.
 
-For C++ changes, run the full check without overrides and address every emitted diagnostic, including advisory warnings. A zero clang-tidy exit code alone is not enough if warnings are still reported. Use the Clang database only for analysis: the GCC build includes `-fno-gnu-unique`, which clang-tidy does not accept. Build the plugin you load with the toolchain used for the target compositor.
+The script enables tests and the picker, verifies `.clang-tidy`, and analyzes every translation unit. The configuration follows [Hyprland's check policy](https://github.com/hyprwm/Hyprland/blob/87a4d945eefd0f74bb06a9d3a1fc05aa4cee8ee3/.clang-tidy), limits header diagnostics to this project, and keeps Clang Static Analyzer findings as errors. Use the Clang database for analysis only: clang-tidy doesn't accept GCC's `-fno-gnu-unique`. Build the module you plan to load with the compositor's toolchain.

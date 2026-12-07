@@ -17,7 +17,7 @@ body:
     id: environment
     attributes:
       label: Build and runtime environment
-      description: Include your distro, install method, Hyprland version and commit from `hyprctl version`, and the SDK/compiler used if this is a build or plugin-load problem. The Hyprland release number alone does not identify the ABI.
+      description: Include the output of `hyprctl version`. For build or plugin-load problems, also include the Hyprland SDK and compiler you used.
       placeholder: |
         Distro:
         Install method (hyprpm, Nix, or CMake):

@@ -1,20 +1,22 @@
 # Use hyprheic
 
-[Install hyprheic](install.md) first. Load the plugin to display wallpapers; the inspector works without a running compositor. The picker and scheduler are optional, and you can configure wallpapers by editing a JSON file without the picker.
+[Install and load hyprheic](install.md). You can set a wallpaper with the picker or edit the configuration directly. The [HEIC inspector](#inspect-a-heic-file) also works on its own.
 
 ## Select a wallpaper
 
-With `hyprheic-select` on your Hyprland session's `PATH`, run it from a terminal or add this opt-in bind to `hyprland.lua`:
+Run `hyprheic-select` from your Hyprland session. To open the picker with **Super+Shift+B**, add this to `hyprland.lua`:
 
 ```lua
 hl.bind("SUPER + SHIFT + B", hl.dsp.exec_cmd("hyprheic-select"))
 ```
 
-The helper uses the desktop's configured [FileChooser portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html). A Hyprland portal without a native FileChooser needs a backend such as `xdg-desktop-portal-gtk`. The helper captures the output focused when the chooser returns, not when the keybind was pressed. On success it saves the selection and asks the originating Hyprland instance to apply it to that output. The result window keeps the copyable `heic-inspect` summary and reports save and application separately; it does not preview the image. If the plugin isn't loaded or application fails or remains pending, the saved entry is still available on the next load.
+Choose a file. The picker sets the wallpaper on whichever monitor is focused when you confirm the selection, not when you open the dialog. It saves the selection and asks the same Hyprland session to apply it.
+
+The result window shows the `heic-inspect` summary, not a preview. It reports saving and applying separately: if the plugin isn't loaded or the wallpaper hasn't applied, a successful save is still available the next time the plugin loads. If the chooser won't open, check that your session has a [FileChooser backend](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html), such as `xdg-desktop-portal-gtk`.
 
 ## Configure wallpapers
 
-The picker saves the absolute path in `$XDG_CONFIG_HOME/hypr/hyprheic/selection.json` (usually `~/.config/hypr/hyprheic/selection.json`). You can also create or edit this file yourself. It is keyed by Hyprland output name:
+Create or edit `~/.config/hypr/hyprheic/selection.json`. If you set `XDG_CONFIG_HOME`, use that instead of `~/.config`. Use the Hyprland output name as the key and an absolute path to the file:
 
 ```json
 {
@@ -22,11 +24,18 @@ The picker saves the absolute path in `$XDG_CONFIG_HOME/hypr/hyprheic/selection.
 }
 ```
 
-Edit `scale`, `frame`, `progress`, and `fade` in the file; the chooser does not expose these options. `zoom` centers and crops to fill; `letterbox` centers the whole image with black bars. Frame `0` is the HEIC primary still image; subsequent frames follow the remaining top-level still image IDs in ascending order. `fade` is an integer from `0` to `5000` milliseconds. Omitted values and legacy path-only strings default to `zoom`, frame `0`, `static`, and no fade (`0`), subject to the sequential mode's first-frame rule below.
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `scale` | `zoom` crops to fill; `letterbox` fits the whole image with black bars. | `zoom` |
+| `frame` | `0` is the primary still. Remaining top-level stills follow in ascending item ID order. | `0` in static mode; see [frame selection](#frame-selection) for other modes. |
+| `progress` | Controls how the plugin chooses a still at each load. | `static` |
+| `fade` | Crossfade duration, from `0` to `5000` milliseconds. | `0` (no fade) |
 
-Selecting a new path retains the output's `scale`, `progress`, and `fade`. The picker omits `frame` in sequential mode so the next load can use desktop appearance; in other modes it resets `frame` to `0`. Selecting the same path preserves its settings. Other outputs' choices are preserved. Cancellation or a failed save leaves the previous file unchanged. Before downgrading to a selector that only understands path strings, back up the current file and replace each settings object with its `path` value.
+The picker changes the path without changing `scale`, `progress`, or `fade`. For a new path it clears `frame` in sequential mode and resets it to `0` in other modes. Choosing the same path preserves its settings. Other outputs are unaffected. Cancelling the dialog or a failed save leaves the previous file unchanged.
 
-Wait for pending reloads or startup restoration to finish before saving a manual edit. A text editor does not take the lock shared by the plugin and picker, so a concurrent save may be overwritten.
+Wait for pending reloads or startup restoration to finish before saving a manual edit, or the plugin may overwrite it. [Reload the output](#restore-or-reload-wallpapers) after saving.
+
+Older path-only entries still work with the defaults above. If you're downgrading to a picker that only reads path strings, back up the file and replace each settings object with its `path` value.
 
 ### Frame selection
 
@@ -34,8 +43,10 @@ Wait for pending reloads or startup restoration to finish before saving a manual
 
 - `static` uses the configured `frame`, falling back to `0` for a missing or invalid index. It does not update the config.
 - `random` picks a random frame without updating the config. It can pick the same frame twice.
-- `sequential` uses a saved `frame`, including `0`. If `frame` is omitted, it reads the desktop's light/dark preference from the Settings portal and uses the matching still from supported Apple `apr` or `h24.ap` metadata. Without an unambiguous match it starts at `0`. After applying a frame, it saves the next public index in `frame`, wrapping to `0` after the last frame. Failed or superseded loads do not advance it. To reseed an existing selection, remove `frame` while no load or save is pending, then reload the output. Theme changes do not automatically reload or reseed a wallpaper.
-- `time` uses the file's embedded `h24` timetable. On startup or reload, it picks the latest entry at or before the current local time, or the previous day's last entry if the first time has not arrived. It ignores `frame` and does not rewrite the settings. If the timetable is missing or unusable, the load fails and the last working wallpaper stays visible. Time passing does not trigger a reload by itself; use a manual refresh or the [optional timer](#wallpaper-scheduling).
+- `sequential` displays the saved `frame` (including `0`). After a successful load it saves the next index, wrapping to `0` after the last still. Failed or superseded loads don't advance it.
+- `time` displays the still scheduled at or before the current local time. Before the first entry of the day, it uses yesterday's final entry. It ignores `frame` and leaves the config alone. If the file has no usable `h24` schedule, the previous wallpaper stays visible. Run [a refresh](#refresh-time-based-wallpapers) or enable the [timer](#wallpaper-scheduling) to update it as time passes.
+
+If a sequential entry has no `frame`, hyprheic reads the desktop's light/dark preference from the Settings portal and looks for a matching still in Apple `apr` or `h24.ap` metadata. If there's no clear match, it starts at `0`. To start over using the current preference, remove `frame` after any pending load or save finishes, then reload. Changing the theme alone doesn't reload the wallpaper.
 
 ### Crossfades
 
@@ -51,9 +62,23 @@ On startup the plugin loads entries for connected outputs. After editing the set
 hyprctl hyprheic reload DP-1  # Or omit DP-1 to reload all outputs.
 ```
 
-`reload` returns `queued <generation>:<sequence>`. Set `request_id` to the entire token after `queued ` and check it with `hyprctl hyprheic status "$request_id"`. The token expires when the plugin unloads. `applied` means the plugin updated its texture and requested a repaint, not that a frame has already been presented. For a single-output request, the output name and exact applied path follow `applied` on separate lines. Other statuses include `pending`, `failed` (with a diagnostic), `superseded`, and `unknown`. For a custom output literally named `--`, run `hyprctl hyprheic 'reload --'` so `hyprctl` doesn't consume the name as an option separator.
+`reload` returns `queued <generation>:<sequence>`. Pass the whole token after `queued ` to `status`. For example, if the reply is `queued 123:4`:
 
-`hyprctl hyprheic refresh` checks only connected, independent `time` outputs. It skips unchanged stills without replacing their textures or restarting a fade, and leaves other modes and saved selections alone. Like `reload`, it returns a queue token for `hyprheic status`, or `busy` if a previous refresh is still pending. `refreshed` means the check finished without errors, including when no replacement was needed; it does not mean a new frame has been presented. If an output fails, the status reports the failure even if another output updated successfully.
+```sh
+hyprctl hyprheic status 123:4
+```
+
+`applied` means the plugin updated the wallpaper and requested a repaint. For one output, the next two lines give its name and the file path. `pending` means it's still working; `failed` includes a diagnostic; `superseded` means a newer request took its place. An unrecognized token returns `unknown`. Tokens don't survive a plugin unload.
+
+If your output is literally named `--`, use `hyprctl hyprheic 'reload --'` so `hyprctl` doesn't treat the name as an option separator.
+
+### Refresh time-based wallpapers
+
+```sh
+hyprctl hyprheic refresh
+```
+
+This checks connected, non-mirrored outputs in `time` mode. It skips unchanged stills without restarting a fade and leaves other modes and saved settings alone. Check the queue token with `status`. A second refresh returns `busy` while one is pending. `refreshed` means all checks finished without errors, even if nothing changed. A failure on one output is reported even if another updated successfully. Neither `applied` nor `refreshed` confirms what is already on screen.
 
 ## Inspect a HEIC file
 
@@ -63,15 +88,15 @@ With the inspector installed via [CMake](install.md#cmake) or [Nix](install.md#n
 heic-inspect /path/to/wallpaper.heic
 ```
 
-The tool decodes only the primary image to RGBA8 and prints its item ID, dimensions, row stride, source depth and alpha, color profiles, and metadata block types and sizes after closing the file. It does not print raw pixels or metadata, export an image, or need a running compositor.
+The inspector decodes the primary still to RGBA8 and prints its item ID, dimensions, row stride, source depth, alpha, color profiles, and metadata block types and sizes. It doesn't export the image or print raw pixels or metadata.
 
-If the primary image has an Apple `h24` timetable, the summary shows the local times and corresponding HEIF item IDs in time order. Those IDs are not public `frame` indices. An unusable timetable is reported without failing inspection of an otherwise decodable image. `h24` currently requires the order of the top-level stills in the HEIC item-info box to match ascending item-ID order. If those orders disagree, the inspector reports an ambiguous schedule instead of guessing. This does not change public frame numbering.
+For an Apple `h24` schedule, it lists local times and HEIF item IDs. Those IDs aren't the `frame` numbers used in `selection.json`. An unusable schedule doesn't prevent inspection of the primary image. If the top-level stills in the HEIC item-info box aren't in ascending item ID order, the inspector reports the schedule as ambiguous; `frame` numbering is unchanged.
 
 ## Wallpaper scheduling
 
-The optional systemd **user** timer runs a one-shot once a minute. It targets one explicitly selected Hyprland session, then lets the plugin resolve each connected `time` output's own `h24` timetable. Missed transitions are not replayed; the next check uses the current local time. The timer does not start a daemon or enable itself.
+The optional systemd user timer runs a refresh once a minute for one Hyprland session. Each output follows its own `h24` schedule. After a missed refresh, the next run uses the current time rather than replaying missed changes.
 
-[Install the units](install.md#install-the-optional-scheduler) first. In a terminal **inside the intended Hyprland session**, with hyprheic loaded and at least one `progress: "time"` selection, register that session and run the one-shot before enabling the timer:
+[Install the units](install.md#install-the-optional-scheduler), load the plugin, and set `"progress": "time"` on an output. From a terminal **in the Hyprland session you want to refresh**, register that session and try a single refresh:
 
 ```sh
 if test -n "${HYPRLAND_INSTANCE_SIGNATURE:-}"; then
@@ -81,9 +106,28 @@ if test -n "${HYPRLAND_INSTANCE_SIGNATURE:-}"; then
 fi
 ```
 
-Run `journalctl --user -u hyprheic-refresh.service -n 20 --no-pager` and look for `scheduled refresh completed`. Check the affected wallpaper as well: completion includes an unchanged check and does not confirm pixels were presented. The service does not fall back when the selected session ends. Register again after a compositor restart; if automating registration at login, do it only in the intended desktop, not a nested instance. The user manager holds one target per user.
+Check the journal for `scheduled refresh completed` and look at the wallpaper. A successful refresh can leave the image unchanged.
 
-After verifying the one-shot, opt in with `systemctl --user enable --now hyprheic-refresh.timer`. Check the next trigger with `systemctl --user list-timers hyprheic-refresh.timer`. To stop scheduling, use `systemctl --user disable --now hyprheic-refresh.timer` and optionally clear the saved session target using `systemctl --user unset-environment HYPRHEIC_INSTANCE_SIGNATURE`.
+```sh
+journalctl --user -u hyprheic-refresh.service -n 20 --no-pager
+```
+
+When the refresh works, enable the timer and check its next run:
+
+```sh
+systemctl --user enable --now hyprheic-refresh.timer
+systemctl --user list-timers hyprheic-refresh.timer
+```
+
+Register again after restarting Hyprland. The service won't switch to another session on its own. If you register automatically at login, do it only in the desktop you want to refresh, not from a nested session; the user manager keeps only one target.
+
+To stop scheduled refreshes:
+
+```sh
+systemctl --user disable --now hyprheic-refresh.timer
+```
+
+To also clear the registered session, run `systemctl --user unset-environment HYPRHEIC_INSTANCE_SIGNATURE`.
 
 ## Troubleshooting and limits
 

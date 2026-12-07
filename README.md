@@ -1,36 +1,36 @@
 # hyprheic
 
-hyprheic is a Hyprland plugin for per-output HEIC wallpapers. It restores saved wallpapers on load and offers an optional file picker, crossfades, and automatic refresh for embedded time-of-day schedules.
+hyprheic lets you use HEIC files as wallpapers in Hyprland. Each monitor can have its own wallpaper, and the plugin restores your selections when it loads.
 
 ## Features
 
-- Set a different HEIC wallpaper and scaling mode on each output.
-- Select a fixed or random frame, cycle frames on each load, or follow an embedded Apple `h24` schedule.
-- Choose a wallpaper with the optional file picker or edit the settings by hand. Inspect HEIC files from the command line with `heic-inspect`.
-- Opt in to a systemd user timer to refresh time-based wallpapers.
+- Fill the screen or show the whole image with letterboxing.
+- Crossfade when the wallpaper changes.
+- Pick a still from a HEIC file, choose one at random, or cycle through them on reload.
+- Follow an Apple `h24` time-of-day schedule, with an optional systemd user timer to refresh it.
+- Choose a wallpaper with the optional `hyprheic-select` file picker.
+- Inspect a HEIC file from the terminal with `heic-inspect`, even without Hyprland running.
 
-## Installation
+## Install
 
-The initial target is Hyprland v0.57.2. Build the plugin against the **exact build** of your running compositor with a compatible toolchain. A matching release number alone is not enough.
+Follow the [installation guide](docs/install.md) for `hyprpm`, Nix, or CMake.
 
-See the [installation guide](docs/install.md) for dependencies, setup with **hyprpm**, **Nix**, or **CMake**, and optional tools and scheduler units.
+## Set a wallpaper
 
-## Quick start
+Once the plugin is loaded, run `hyprheic-select` in your Hyprland session. If you didn't install the picker, [add a wallpaper to `selection.json`](docs/usage.md#configure-wallpapers) and run `hyprctl hyprheic reload`.
 
-Once the plugin is loaded, run `hyprheic-select` from your Hyprland session if you installed the picker. You can also configure wallpapers directly in `~/.config/hypr/hyprheic/selection.json` (or under `$XDG_CONFIG_HOME`) and apply your changes with `hyprctl hyprheic reload`.
+The [usage guide](docs/usage.md) has a sample configuration, a keybind for the picker, and instructions for scheduled wallpapers.
 
-See the [usage guide](docs/usage.md) for a configuration example, the picker keybind, frame modes, scheduling, and troubleshooting.
+## Get help
 
-## Getting help
+See [troubleshooting](docs/usage.md#troubleshooting-and-limits). If you're filing a bug, include the output of `hyprctl version`. To report a vulnerability privately, see the [security policy](SECURITY.md).
 
-Check [troubleshooting](docs/usage.md#troubleshooting-and-limits) first. If the problem persists, use the GitHub bug report form and include the exact Hyprland build. For suspected vulnerabilities, follow the [private reporting policy](SECURITY.md).
-
-## Contributing
+## Contribute
 
 - [Contributing guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md)
-- [Development guide](docs/development.md) for building, testing, and static analysis
+- [Development guide](docs/development.md): builds, tests, and static analysis
 - [Changelog](CHANGELOG.md) and [release checklist](docs/releasing.md)
 
 ## License
 
-[BSD 3-Clause](LICENSE). The license and build conventions follow [Hyprland](https://github.com/hyprwm/Hyprland) and [hyprland-plugins](https://github.com/hyprwm/hyprland-plugins).
+[BSD 3-Clause](LICENSE).

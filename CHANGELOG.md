@@ -9,4 +9,4 @@ First release of hyprheic, a Hyprland plugin for per-output HEIC wallpapers.
 - Use the optional portal file picker to select a wallpaper, or the standalone `heic-inspect` tool to inspect image metadata without a running compositor.
 - Opt in to a systemd user timer to refresh time-based wallpapers for a selected Hyprland session. The timer is not enabled by default.
 
-The initial target is Hyprland v0.57.2. Build the module against the **exact** target compositor build and a compatible toolchain; a matching release number alone is not enough. See the [installation guide](docs/install.md).
+See [installation and compatibility](docs/install.md#compatibility).
