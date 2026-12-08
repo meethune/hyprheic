@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing stable release tag (for example, v0.1.0)
+        description: Existing stable release tag in vMAJOR.MINOR.PATCH format
         required: true
         type: string
 
@@ -38,7 +38,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Resolve tag and check versions
+      - name: Resolve tag and check VERSION
         id: tag
         env:
           TAG: ${{ inputs.tag }}

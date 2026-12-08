@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.30)
-project(hyprheic VERSION 0.1.0 LANGUAGES CXX)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS VERSION)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" hyprheic_version)
+string(STRIP "${hyprheic_version}" hyprheic_version)
+project(hyprheic VERSION "${hyprheic_version}" LANGUAGES CXX)
 
 include(CTest)
 include(GNUInstallDirs)

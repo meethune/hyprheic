@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (planned v0.1.0)
+## Unreleased
 
 First release of hyprheic, a Hyprland plugin for per-output HEIC wallpapers.
 

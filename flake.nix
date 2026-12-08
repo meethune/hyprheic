@@ -34,13 +34,14 @@
           pkgs = pkgsFor.${system};
           plugin = pkgs.hyprlandPlugins.mkHyprlandPlugin {
             pluginName = "hyprheic";
-            version = "0.1.0";
+            version = pkgs.lib.strings.trim (builtins.readFile ./VERSION);
             outputs = [ "out" "tools" ];
             src = pkgs.lib.fileset.toSource {
               root = ./.;
               fileset = pkgs.lib.fileset.unions [
                 ./CMakeLists.txt
                 ./LICENSE
+                ./VERSION
                 ./src
                 ./tests
               ];
