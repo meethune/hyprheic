@@ -22,10 +22,10 @@ At runtime, libheif needs an HEVC decoder such as libde265. The picker also need
 
 ## hyprpm
 
-Replace `REPOSITORY_URL` with the hyprheic repository URL. Run these commands in your Hyprland session:
+Run these commands in your Hyprland session:
 
 ```sh
-hyprpm add REPOSITORY_URL
+hyprpm add https://github.com/meethune/hyprheic
 hyprpm enable hyprheic
 hyprpm reload
 ```

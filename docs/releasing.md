@@ -2,9 +2,9 @@
 
 Publish a source release. GitHub supplies the ZIP and tarball for the tag. Point users to the [installation guide](install.md) rather than attaching a plugin binary tied to one Hyprland build.
 
-## After the GitHub repository is set up
+## Release checklist
 
-1. Check [CI](../.github/workflows/ci.yml) on the release candidate: Nix builds, CTest, the hyprpm build, and clang-tidy. CI runs on pull requests, pushes to `master` and `v*` tags, and manual dispatch. Update the push filter if the default branch changes.
+1. Put the release notes under a versioned heading in [CHANGELOG.md](../CHANGELOG.md) before selecting the candidate commit. Check [CI](../.github/workflows/ci.yml) on that commit: Nix builds, CTest, the hyprpm build, and clang-tidy. CI runs on pull requests, pushes to `master` and `v*` tags, and manual dispatch. Update the push filter if the default branch changes.
 2. Check that the candidate's root `VERSION` file contains the intended `MAJOR.MINOR.PATCH` version, without the `v` prefix. Run the [live smoke test](development.md#live-smoke-test) on the Hyprland build you'll list as tested; CI doesn't load the plugin or enable the timer.
 3. Tag the tested commit. Replace `TESTED_COMMIT_SHA` with the full SHA and use the same shell for the remaining commands. If tagging or pushing fails, check the tag before proceeding.
 

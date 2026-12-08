@@ -62,10 +62,10 @@ On startup the plugin loads entries for connected outputs. After editing the set
 hyprctl hyprheic reload DP-1  # Or omit DP-1 to reload all outputs.
 ```
 
-`reload` returns `queued <generation>:<sequence>`. Pass the whole token after `queued ` to `status`. For example, if the reply is `queued 123:4`:
+`reload` returns `queued <generation>:<sequence>`. Pass the whole token after `queued ` to `status`. For example, if the reply is `queued 0123456789abcdef0123456789abcdef:4`:
 
 ```sh
-hyprctl hyprheic status 123:4
+hyprctl hyprheic status 0123456789abcdef0123456789abcdef:4
 ```
 
 `applied` means the plugin updated the wallpaper and requested a repaint. For one output, the next two lines give its name and the file path. `pending` means it's still working; `failed` includes a diagnostic; `superseded` means a newer request took its place. An unrecognized token returns `unknown`. Tokens don't survive a plugin unload.
